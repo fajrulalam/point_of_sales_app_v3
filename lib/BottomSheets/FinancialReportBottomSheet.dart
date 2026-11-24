@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:intl/intl.dart';
 import 'package:point_of_sales_app_v3/BottomSheets/QuickExpenseBottomSheet.dart';
+import 'package:point_of_sales_app_v3/Services/FinancialReportDraftService.dart';
 import 'package:point_of_sales_app_v3/Services/TestingModeService.dart';
 import 'package:point_of_sales_app_v3/Services/InventoryService.dart';
 
@@ -32,12 +33,16 @@ class _FinancialReportBottomSheetState
   List<Map<String, dynamic>> _todayExpenses = [];
   bool _isLoadingExpenses = true;
 
+  // Set once the user types in any income field, so a slower restore (draft or
+  // saved report) never overwrites what they have just entered.
+  bool _incomeEditedByUser = false;
+
   @override
   void initState() {
     super.initState();
     _fetchSystemTotal();
     _fetchTodayExpenses();
-    _fetchSavedReport();
+    _restoreIncomeInputs();
   }
 
   @override
@@ -46,6 +51,40 @@ class _FinancialReportBottomSheetState
     _qrisController.dispose();
     _onlineController.dispose();
     super.dispose();
+  }
+
+  /// Fills the income fields from the unsubmitted draft if there is one for
+  /// today (it is always newer than the submitted report), otherwise from the
+  /// report that was already submitted today.
+  Future<void> _restoreIncomeInputs() async {
+    final today = DateFormat('yyyy-MM-dd').format(DateTime.now());
+    final draft = await FinancialReportDraftService.load(today);
+    if (!mounted || _incomeEditedByUser) return;
+
+    if (draft != null) {
+      _cashController.text = draft.cash == null ? '' : _fmt(draft.cash!);
+      _qrisController.text = draft.qris == null ? '' : _fmt(draft.qris!);
+      _onlineController.text = draft.online == null ? '' : _fmt(draft.online!);
+      return;
+    }
+
+    await _fetchSavedReport();
+  }
+
+  /// Saves whatever is currently typed so it survives the sheet being closed
+  /// before "Rekap Harian" is tapped. Empty fields are stored as null.
+  void _onIncomeChanged(String _) {
+    _incomeEditedByUser = true;
+
+    int? valueOf(TextEditingController c) =>
+        c.text.trim().isEmpty ? null : _parseFormattedNumber(c.text);
+
+    FinancialReportDraftService.save(
+      date: DateFormat('yyyy-MM-dd').format(DateTime.now()),
+      cash: valueOf(_cashController),
+      qris: valueOf(_qrisController),
+      online: valueOf(_onlineController),
+    );
   }
 
   Future<void> _fetchSavedReport() async {
@@ -62,7 +101,7 @@ class _FinancialReportBottomSheetState
         final actualQris = data['actualQris'] as int?;
         final actualOnline = data['actualOnline'] as int?;
 
-        if (mounted) {
+        if (mounted && !_incomeEditedByUser) {
           setState(() {
             if (actualCash != null) {
               _cashController.text = _fmt(actualCash);
@@ -419,6 +458,9 @@ class _FinancialReportBottomSheetState
 
       await batch.commit();
 
+      // The report is now the source of truth; drop the unsubmitted draft.
+      await FinancialReportDraftService.clear();
+
       if (mounted) {
         Navigator.pop(context);
         ScaffoldMessenger.of(context)
@@ -615,6 +657,7 @@ class _FinancialReportBottomSheetState
       controller: controller,
       keyboardType: TextInputType.number,
       inputFormatters: _currencyFormatter,
+      onChanged: _onIncomeChanged,
       decoration: InputDecoration(
         labelText: label,
         labelStyle: GoogleFonts.poppins(fontSize: 14),
