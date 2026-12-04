@@ -195,14 +195,27 @@ class DatabaseHelper {
   }
 
   // Member Operations
-  Future<void> insertMembers(List<Member> members) async {
+  Future<void> replaceMembers(
+    Iterable<Member> members, {
+    DateTime? syncedAt,
+  }) async {
     final db = await database;
     final batch = db.batch();
+    batch.delete('members');
 
-    for (var member in members) {
+    for (final member in members) {
       batch.insert(
-        'members', 
+        'members',
         member.toMap(),
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    }
+    if (syncedAt == null) {
+      batch.delete('metadata', where: 'key = ?', whereArgs: ['members_last_sync']);
+    } else {
+      batch.insert(
+        'metadata',
+        {'key': 'members_last_sync', 'value': syncedAt.toIso8601String()},
         conflictAlgorithm: ConflictAlgorithm.replace,
       );
     }
@@ -223,11 +236,6 @@ class DatabaseHelper {
     final db = await database;
     final result = await db.query('members', orderBy: 'name ASC');
     return result.map((map) => Member.fromMap(map)).toList();
-  }
-
-  Future<void> clearMembers() async {
-    final db = await database;
-    await db.delete('members');
   }
 
   Future<List<Member>> searchMembers(String query) async {

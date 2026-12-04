@@ -724,9 +724,11 @@ class _InventoryScreenState extends State<InventoryScreen> {
   }
 
   Future<void> _showSetStockDialog(InventoryItem item) async {
-    final controller = TextEditingController(text: item.stock.toString());
+    // A legacy negative balance is shown as 0; the value saved is never below 0.
+    final startStock = item.stock < 0 ? 0 : item.stock;
+    final controller = TextEditingController(text: '$startStock');
     int currentStock = item.stock;
-    int newStock = item.stock;
+    int newStock = startStock;
     bool isSaving = false;
 
     await showDialog(
@@ -784,8 +786,8 @@ class _InventoryScreenState extends State<InventoryScreen> {
                 const SizedBox(height: 8),
                 TextField(
                   controller: controller,
-                  keyboardType:
-                      const TextInputType.numberWithOptions(signed: true),
+                  keyboardType: TextInputType.number,
+                  inputFormatters: [FilteringTextInputFormatter.digitsOnly],
                   autofocus: true,
                   style: GoogleFonts.poppins(
                       fontSize: 28, fontWeight: FontWeight.bold),
@@ -1015,7 +1017,8 @@ class _InventoryScreenState extends State<InventoryScreen> {
   Future<void> _showEditInventoryDialog(InventoryItem item) async {
     final nameController = TextEditingController(text: item.name);
     final unitController = TextEditingController(text: item.unit);
-    final stockController = TextEditingController(text: item.stock.toString());
+    final stockController = TextEditingController(
+        text: '${item.stock < 0 ? 0 : item.stock}');
     bool isPerishable = item.isPerishable;
     bool isSaving = false;
 
@@ -1225,7 +1228,7 @@ class _InventoryScreenState extends State<InventoryScreen> {
                             try {
                               final newStock =
                                   int.tryParse(stockController.text) ??
-                                      item.stock;
+                                      (item.stock < 0 ? 0 : item.stock);
                               await _inventoryService.updateInventoryItem(
                                 item.id,
                                 nameController.text,

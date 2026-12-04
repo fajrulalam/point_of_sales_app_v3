@@ -1,3 +1,4 @@
+import 'package:point_of_sales_app_v3/Classes/AppColors.dart';
 import 'package:flutter/material.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -11,7 +12,6 @@ import 'package:point_of_sales_app_v3/Services/TestingModeService.dart';
 import 'firebase_options.dart';
 
 // ── Bitepoint palette ──────────────────────────────────────────────
-const Color _kDarkTeal = Color(0xFF069494);
 const Color _kWarmYellow = Color(0xFFF5C518);
 const Color _kOffWhite = Color(0xFFF5F5F0);
 
@@ -24,11 +24,11 @@ Future<void> main() async {
   );
   await Firebase.initializeApp(
     name: 'e-santren',
-    options: DefaultFirebaseOptions.eSantrenWeb,
+    options: DefaultFirebaseOptions.eSantrenForCurrentPlatform,
   );
   await Firebase.initializeApp(
     name: SdrgBridgeService.appName,
-    options: DefaultFirebaseOptions.warehouseWeb,
+    options: DefaultFirebaseOptions.warehouseForCurrentPlatform,
   );
 
   // Initialize Indonesian locale for date formatting
@@ -56,7 +56,7 @@ class MyApp extends StatelessWidget {
     return ValueListenableBuilder<bool>(
       valueListenable: Col.testingMode,
       builder: (context, isTesting, _) {
-        final Color primary = isTesting ? const Color(0xFFE65100) : _kDarkTeal;
+        final Color primary = isTesting ? const Color(0xFFE65100) : AppColors.darkBlue;
         final Color secondary = isTesting ? const Color(0xFFFFAB00) : _kWarmYellow;
         final Color surface = isTesting ? const Color(0xFFFFF3E0) : _kOffWhite;
 

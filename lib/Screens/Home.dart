@@ -1,3 +1,4 @@
+import 'package:point_of_sales_app_v3/Classes/AppColors.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -50,6 +51,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   TextEditingController customerNameController = TextEditingController();
   Member? selectedMember;
   bool isMember = true;
+  bool _restoringDraftText = false;
   String _activeRoute = 'pos_order';
   bool _sidebarMinimized = false;
 
@@ -60,6 +62,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   StreamSubscription<List<OpenBill>>? _openBillsSubscription;
   int _pendingSelfOrdersCount = 0;
   int _pendingOpenBillsCount = 0;
+  OverlayEntry? _messageOverlayEntry;
+  Timer? _messageTimer;
 
   @override
   void initState() {
@@ -71,48 +75,20 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     controller = HomeController();
     controller.addListener(_onControllerUpdate);
 
-    // Set up message callback for showing snackbars
-    controller.onShowMessage = (message, {bool isError = false}) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context)
-        ..clearSnackBars()
-        ..showSnackBar(
-          SnackBar(
-            content: Row(
-              children: [
-                Icon(
-                  isError ? Icons.error : Icons.info,
-                  color: Colors.white,
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Text(
-                    message,
-                    style: GoogleFonts.poppins(fontWeight: FontWeight.w500),
-                  ),
-                ),
-              ],
-            ),
-            backgroundColor:
-                isError ? Colors.red.shade700 : Colors.orange.shade700,
-            behavior: SnackBarBehavior.floating,
-            duration: const Duration(seconds: 4),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(8),
-            ),
-          ),
-        );
-    };
+    // Set up message callback for showing compact bottom-left toast messages
+    controller.onShowMessage = _showMessage;
 
     controller.initialize().then((_) async {
       if (mounted && controller.restoredDraft != null) {
         final draft = controller.restoredDraft!;
+        _restoringDraftText = true;
         if (draft.customerName.isNotEmpty) {
           customerNameController.text = draft.customerName;
         }
         if (draft.uangYangDiterima.isNotEmpty) {
           uangYangDiterimaController.text = draft.uangYangDiterima;
         }
+        _restoringDraftText = false;
         if (draft.selectedMemberId != null &&
             draft.selectedMemberId!.isNotEmpty) {
           final foundMember =
@@ -150,15 +126,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.inactive) {
       // Going to background: flush draft to disk immediately
-      controller.saveCurrentBasketDraft(
-        customerName: customerNameController.text,
-        uangYangDiterima: uangYangDiterimaController.text,
-        selectedMemberId: selectedMember?.id,
-      );
+      unawaited(controller.flushBasketDraft());
     }
   }
 
   void _onCustomerInfoChanged() {
+    if (_restoringDraftText) return;
     controller.saveCurrentBasketDraft(
       customerName: customerNameController.text,
       uangYangDiterima: uangYangDiterimaController.text,
@@ -210,6 +183,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    _dismissMessage();
     WidgetsBinding.instance.removeObserver(this);
     customerNameController.removeListener(_onCustomerInfoChanged);
     uangYangDiterimaController.removeListener(_onCustomerInfoChanged);
@@ -224,6 +198,83 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
 
   void _onControllerUpdate() {
     setState(() {});
+  }
+
+  void _dismissMessage() {
+    _messageTimer?.cancel();
+    _messageTimer = null;
+    final entry = _messageOverlayEntry;
+    _messageOverlayEntry = null;
+    if (entry != null && entry.mounted) {
+      entry.remove();
+    }
+  }
+
+  void _showMessage(String message, {bool isError = false}) {
+    if (!mounted) return;
+    _dismissMessage();
+
+    final overlay = Overlay.maybeOf(context);
+    if (overlay == null) return;
+
+    final entry = OverlayEntry(
+      builder: (context) => SafeArea(
+        child: Align(
+          alignment: Alignment.bottomLeft,
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Material(
+              color: Colors.transparent,
+              child: GestureDetector(
+                onTap: _dismissMessage,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 12,
+                  ),
+                  decoration: BoxDecoration(
+                    color:
+                        isError ? Colors.red.shade700 : Colors.orange.shade700,
+                    borderRadius: BorderRadius.circular(8),
+                    boxShadow: const [
+                      BoxShadow(
+                        color: Colors.black26,
+                        blurRadius: 8,
+                        offset: Offset(0, 3),
+                      ),
+                    ],
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        isError ? Icons.error : Icons.info,
+                        color: Colors.white,
+                      ),
+                      const SizedBox(width: 12),
+                      Flexible(
+                        child: Text(
+                          message,
+                          style: GoogleFonts.poppins(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w500,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    _messageOverlayEntry = entry;
+    overlay.insert(entry);
+    _messageTimer = Timer(const Duration(seconds: 4), _dismissMessage);
   }
 
   @override
@@ -339,11 +390,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         width: 56,
         height: 56,
         decoration: BoxDecoration(
-          color: const Color(0xFF069494), // kDarkTeal
+          color: AppColors.darkBlue,
           shape: BoxShape.circle,
           boxShadow: [
             BoxShadow(
-              color: const Color(0xFF069494).withOpacity(0.3),
+              color: AppColors.darkBlue.withOpacity(0.3),
               blurRadius: 10,
               offset: const Offset(0, 4),
             ),
@@ -574,37 +625,35 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                       ),
                     ),
                   ),
-                  child: OrderListWidget(
-                    pesananList: controller.pesananList,
-                    allMenus: controller.menuObjectList,
-                    allOptionGroups: controller.optionGroups,
-                    onIncrementDineIn: (index) =>
-                        controller.incrementDineIn(index),
-                    onDecrementDineIn: (index) =>
-                        controller.decrementDineIn(index),
-                    onIncrementTakeAway: (index) =>
-                        controller.incrementTakeAway(index),
-                    onDecrementTakeAway: (index) =>
-                        controller.decrementTakeAway(index),
-                    onRemoveItem: (index) => controller.removeItem(index),
-                    onNoteChanged: (index, note) {
-                      setState(() {
-                        controller.pesananList[index].customerNote = note;
-                      });
-                    },
-                    onEditOptions: (index) => _handleEditOptions(index),
+                  child: ListenableBuilder(
+                    listenable: controller.basketChanges,
+                    builder: (context, _) => OrderListWidget(
+                      pesananList: controller.pesananList,
+                      allMenus: controller.menuObjectList,
+                      allOptionGroups: controller.optionGroups,
+                      onIncrementDineIn: controller.incrementDineIn,
+                      onDecrementDineIn: controller.decrementDineIn,
+                      onIncrementTakeAway: controller.incrementTakeAway,
+                      onDecrementTakeAway: controller.decrementTakeAway,
+                      onRemoveItem: controller.removeItem,
+                      onNoteChanged: controller.updateBasketNote,
+                      onEditOptions: _handleEditOptions,
+                    ),
                   ),
                 ),
               ),
               // Order Summary
               Expanded(
                 flex: 2,
-                child: OrderSummaryWidget(
-                  biayaBungkus: controller.biayaBungkus,
-                  totalHarga: controller.totalHarga,
-                  pesananList: controller.pesananList,
-                  allMenus: controller.menuObjectList,
-                  onBuyPressed: _handleBuyPressed,
+                child: ListenableBuilder(
+                  listenable: controller.basketChanges,
+                  builder: (context, _) => OrderSummaryWidget(
+                    biayaBungkus: controller.biayaBungkus,
+                    totalHarga: controller.totalHarga,
+                    pesananList: controller.pesananList,
+                    allMenus: controller.menuObjectList,
+                    onBuyPressed: _handleBuyPressed,
+                  ),
                 ),
               ),
             ],
@@ -627,11 +676,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     );
   }
 
-  Future<void> _handleMenuTap(dynamic menu) async {
+  Future<void> _handleMenuTap(MenuObject menu) async {
     final linkedGroups = controller.getLinkedOptionGroups(menu.id);
 
     if (linkedGroups.isEmpty) {
-      await controller.addToOrder(menu, controller.isTakeAway);
+      controller.addToOrder(menu, controller.isTakeAway);
       return;
     }
 
@@ -641,9 +690,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       linkedGroups: linkedGroups,
     );
 
-    if (results != null) {
+    if (mounted && results != null) {
       for (var result in results) {
-        await controller.addToOrder(
+        controller.addToOrder(
           menu,
           controller.isTakeAway,
           options: result.options,
@@ -680,8 +729,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       initialQuantity: order.totalQuantity,
     );
 
-    if (results != null && results.isNotEmpty) {
-      await controller.updateOrderOptions(
+    if (mounted && results != null && results.isNotEmpty) {
+      controller.updateOrderOptions(
           index, results[0].options, results[0].quantity);
     }
   }
@@ -801,6 +850,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           setState(() {
             selectedMember = member;
           });
+          _onCustomerInfoChanged();
         },
         initialIsMember: isMember,
         onIsMemberChanged: (memberStatus) {
@@ -896,40 +946,47 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
 
                       if (!context.mounted) return;
 
-                      await EditOrderService.processEditOrder(
+                      final editController = controller;
+                      final original = editController.editOriginalData!;
+                      final total = editController.totalHarga;
+                      final packagingFee = editController.biayaBungkus;
+                      final packageCount = editController.jumlahItem;
+                      final isTakeAway = editController.isTakeAway;
+                      final customerNumber =
+                          int.tryParse('${original['customerNumber']}') ??
+                              editController.nomorBerikutnya;
+                      final receiptItems = List<PesananObject>.unmodifiable(
+                        editController.pesananList
+                            .where((item) => item.totalQuantity > 0)
+                            .map((item) => PesananObject.fromMap(item.toMap())),
+                      );
+                      final result = await EditOrderService.processEditOrder(
                         context: context, // Use the outer Home.dart context!
-                        statusDocId: controller.editDocumentId!,
-                        originalStatusData: controller.editOriginalData!,
-                        newPesananList: controller.pesananList,
-                        newTotalHarga: controller.totalHarga,
-                        newBiayaBungkus: controller.biayaBungkus,
+                        statusDocId: editController.editDocumentId!,
+                        originalStatusData: original,
+                        newPesananList: receiptItems,
+                        newTotalHarga: total,
+                        newBiayaBungkus: packagingFee,
                         menuMap: menuMap,
                         optionGroupLookup: optionGroupLookup,
-                        getYear: controller.getYear,
-                        getMonth: controller.getMonth,
-                        getDate: controller.getDate,
-                        printReceipt: (
-                            {String? customerName,
-                            List<PesananObject>? activePesananList}) async {
-                          await controller.printReceipt(
-                            overrideNomorBerikutnya:
-                                controller.editOriginalData?['customerNumber'],
-                            customPesananList:
-                                activePesananList ?? controller.pesananList,
-                            overrideTotalHarga: controller.totalHarga,
-                            customerName: customerName,
-                          );
-                          controller.clearEditMode();
-                          if (mounted) {
-                            ScaffoldMessenger.of(context)
-                              ..clearSnackBars()
-                              ..showSnackBar(
-                                const SnackBar(
-                                    content: Text('Pesanan berhasil diubah')),
-                              );
-                          }
-                        },
                       );
+                      if (result == null) return;
+                      if (mounted && identical(controller, editController)) {
+                        editController.clearEditMode();
+                      }
+                      if (!result.wasAlreadyApplied) {
+                        unawaited(editController.printReceipt(
+                          overrideNomorBerikutnya: customerNumber,
+                          customPesananList: receiptItems,
+                          overrideTotalHarga: total,
+                          overrideBiayaBungkus: packagingFee,
+                          overrideJumlahItem: packageCount,
+                          overrideIsTakeAway: isTakeAway,
+                          customerName: original['namaCustomer']?.toString(),
+                        ).catchError((Object error) {
+                          debugPrint('Receipt printing failed after edit commit: $error');
+                        }));
+                      }
                     },
                     child: Text('Simpan Perubahan',
                         style:
@@ -1027,7 +1084,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             onPressed: () => Navigator.pop(ctx, true),
             style: ElevatedButton.styleFrom(
               backgroundColor:
-                  Col.testingMode.value ? Colors.teal : Colors.orange,
+                  Col.testingMode.value ? AppColors.darkBlue : Colors.orange,
             ),
             child: Text(turning),
           ),
@@ -1043,37 +1100,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         controller.dispose();
         controller = HomeController();
         controller.addListener(_onControllerUpdate);
-        controller.onShowMessage = (message, {bool isError = false}) {
-          if (!mounted) return;
-          ScaffoldMessenger.of(context)
-            ..clearSnackBars()
-            ..showSnackBar(
-              SnackBar(
-                content: Row(
-                  children: [
-                    Icon(
-                      isError ? Icons.error : Icons.info,
-                      color: Colors.white,
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Text(
-                        message,
-                        style: GoogleFonts.poppins(fontWeight: FontWeight.w500),
-                      ),
-                    ),
-                  ],
-                ),
-                backgroundColor:
-                    isError ? Colors.red.shade700 : Colors.orange.shade700,
-                behavior: SnackBarBehavior.floating,
-                duration: const Duration(seconds: 4),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(8),
-                ),
-              ),
-            );
-        };
+        controller.onShowMessage = _showMessage;
         controller.initialize();
         _initBadgeSubscriptions();
         setState(() {});

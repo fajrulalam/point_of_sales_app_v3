@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:point_of_sales_app_v3/Classes/Menu.dart';
 import 'package:point_of_sales_app_v3/Widgets/MenuGridWidget.dart';
-import 'package:point_of_sales_app_v3/Widgets/SidebarWidget.dart' show kDarkTeal;
+import 'package:point_of_sales_app_v3/Classes/AppColors.dart';
 
 class OrderingViewWidget extends StatefulWidget {
   final List<MenuObject> menuObjectList_makanan;
@@ -212,7 +212,7 @@ class _OrderingViewWidgetState extends State<OrderingViewWidget> {
         duration: const Duration(milliseconds: 150),
         padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
         decoration: BoxDecoration(
-          color: isActive ? kDarkTeal : Colors.grey.shade100,
+          color: isActive ? AppColors.darkBlue : Colors.grey.shade100,
           borderRadius: BorderRadius.circular(10),
         ),
         child: Text(
@@ -301,10 +301,10 @@ class _OrderingViewWidgetState extends State<OrderingViewWidget> {
           duration: const Duration(milliseconds: 150),
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
           decoration: BoxDecoration(
-            color: isActive ? kDarkTeal.withValues(alpha: 0.1) : Colors.grey.shade50,
+            color: isActive ? AppColors.darkBlue.withValues(alpha: 0.1) : Colors.grey.shade50,
             borderRadius: BorderRadius.circular(20),
             border: Border.all(
-              color: isActive ? kDarkTeal : Colors.grey.shade300,
+              color: isActive ? AppColors.darkBlue : Colors.grey.shade300,
               width: isActive ? 1.5 : 1,
             ),
           ),
@@ -316,14 +316,14 @@ class _OrderingViewWidgetState extends State<OrderingViewWidget> {
                 style: GoogleFonts.poppins(
                   fontSize: 13,
                   fontWeight: isActive ? FontWeight.w600 : FontWeight.w400,
-                  color: isActive ? kDarkTeal : Colors.grey.shade700,
+                  color: isActive ? AppColors.darkBlue : Colors.grey.shade700,
                 ),
               ),
               const SizedBox(width: 6),
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
                 decoration: BoxDecoration(
-                  color: isActive ? kDarkTeal : Colors.grey.shade300,
+                  color: isActive ? AppColors.darkBlue : Colors.grey.shade300,
                   borderRadius: BorderRadius.circular(10),
                 ),
                 child: Text(

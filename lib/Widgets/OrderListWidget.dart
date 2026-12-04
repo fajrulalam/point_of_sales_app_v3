@@ -119,44 +119,64 @@ class OrderListWidget extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // 1. Separate items into food and drinks while preserving original indices
+    return ListenableBuilder(
+      listenable: InventoryService(),
+      builder: (context, _) => _buildOrderList(context),
+    );
+  }
+
+  Widget _buildOrderList(BuildContext context) {
+    // Preserve basket indices when grouping rows by food and drinks.
     final foodItems = <MapEntry<int, PesananObject>>[];
     final drinkItems = <MapEntry<int, PesananObject>>[];
+    final foodByMenuId = {for (final menu in allMenus) menu.id: menu.isMakanan};
 
     for (int i = 0; i < pesananList.length; i++) {
       final order = pesananList[i];
-      final menu = allMenus.firstWhere(
-        (m) => m.id == order.menuItemId,
-        orElse: () => MenuObject(id: '', namaMenu: '', harga: 0, isMakanan: true, imagePath: ''),
-      );
-      if (menu.isMakanan) {
+      if (foodByMenuId[order.menuItemId] ?? true) {
         foodItems.add(MapEntry(i, order));
       } else {
         drinkItems.add(MapEntry(i, order));
       }
     }
 
-    return ListView(
-      children: [
+    final padding = MediaQuery.paddingOf(context);
+    return CustomScrollView(
+      slivers: [
+        if (padding.top > 0) SliverToBoxAdapter(child: SizedBox(height: padding.top)),
         if (foodItems.isNotEmpty) ...[
-          _buildCategoryHeader('MAKANAN'),
-          ...foodItems.map((entry) => _buildOrderItem(context, entry.key, entry.value)).toList(),
+          SliverToBoxAdapter(child: _buildCategoryHeader('MAKANAN')),
+          _buildOrderRows(foodItems),
         ],
         if (foodItems.isNotEmpty && drinkItems.isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 4.0),
-            child: Divider(
-              color: Colors.grey.shade600,
-              thickness: 1.5,
-              indent: 12,
-              endIndent: 12,
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4.0),
+              child: Divider(
+                color: Colors.grey.shade600,
+                thickness: 1.5,
+                indent: 12,
+                endIndent: 12,
+              ),
             ),
           ),
         if (drinkItems.isNotEmpty) ...[
-          _buildCategoryHeader('MINUMAN'),
-          ...drinkItems.map((entry) => _buildOrderItem(context, entry.key, entry.value)).toList(),
+          SliverToBoxAdapter(child: _buildCategoryHeader('MINUMAN')),
+          _buildOrderRows(drinkItems),
         ],
+        if (padding.bottom > 0)
+          SliverToBoxAdapter(child: SizedBox(height: padding.bottom)),
       ],
+    );
+  }
+
+  Widget _buildOrderRows(List<MapEntry<int, PesananObject>> items) {
+    return SliverList.builder(
+      itemCount: items.length,
+      itemBuilder: (context, index) {
+        final entry = items[index];
+        return _buildOrderItem(context, entry.key, entry.value);
+      },
     );
   }
 
@@ -179,6 +199,8 @@ class OrderListWidget extends StatelessWidget {
   Widget _buildOrderItem(BuildContext context, int index, PesananObject order) {
     final hasNote = order.customerNote != null && order.customerNote!.isNotEmpty;
     final isCustomizable = _hasOptions(order);
+    final availability = InventoryService()
+        .checkPesananAvailability(order, allMenus, allOptionGroups);
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 8.0, vertical: 4.0),
@@ -221,24 +243,15 @@ class OrderListWidget extends StatelessWidget {
                       color: hasNote ? Colors.orange.shade700 : Colors.grey.shade400,
                     ),
                     const SizedBox(width: 8),
-                    FutureBuilder<MenuAvailability>(
-                      future: InventoryService().checkPesananAvailability(
-                          order, allMenus, allOptionGroups),
-                      builder: (context, snapshot) {
-                        if (snapshot.hasData &&
-                            (snapshot.data?.hasWarning ?? false)) {
-                          return Tooltip(
-                            message: snapshot.data?.message ?? 'Stok kurang',
-                            child: const Icon(
-                              Icons.warning_amber_rounded,
-                              color: Colors.orange,
-                              size: 20,
-                            ),
-                          );
-                        }
-                        return const SizedBox.shrink();
-                      },
-                    ),
+                    if (availability.hasWarning)
+                      Tooltip(
+                        message: availability.message,
+                        child: const Icon(
+                          Icons.warning_amber_rounded,
+                          color: Colors.orange,
+                          size: 20,
+                        ),
+                      ),
                   ],
                 ),
               ),
@@ -433,7 +446,8 @@ class OrderListWidget extends StatelessWidget {
                       padding: const EdgeInsets.symmetric(horizontal: 12.0, vertical: 5.0),
                       child: Text(
                         'Rp ${NumberFormat.decimalPattern().format(order.subtotal).replaceAll(',', '.')}',
-                        style: GoogleFonts.notoSans(
+                        style: const TextStyle(
+                          fontFamily: 'Poppins',
                           color: Colors.black54,
                           fontWeight: FontWeight.w700,
                           letterSpacing: 0.1,

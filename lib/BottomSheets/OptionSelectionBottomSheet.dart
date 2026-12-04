@@ -518,18 +518,14 @@ class _OptionSelectionBottomSheetState
               ? (option.priceAdjustment < 0
                   ? const Color(0xFFFFF3E0)
                   : const Color(0xFFE8F5E9))
-              : outOfStock
-                  ? Colors.grey.shade100
-                  : Colors.white,
+              : Colors.white,
           borderRadius: BorderRadius.circular(8),
           border: Border.all(
             color: isSelected
                 ? (option.priceAdjustment < 0
                     ? const Color(0xFFE65100)
                     : const Color(0xFF2E7D32))
-                : outOfStock
-                    ? Colors.grey.shade300
-                    : Colors.grey.shade300,
+                : Colors.grey.shade300,
             width: isSelected ? 2 : 1,
           ),
         ),
@@ -556,9 +552,7 @@ class _OptionSelectionBottomSheetState
                     ? (option.priceAdjustment < 0
                         ? const Color(0xFFE65100)
                         : const Color(0xFF2E7D32))
-                    : outOfStock
-                        ? Colors.grey.shade400
-                        : Colors.black87,
+                    : Colors.black87,
               ),
             ),
             if (option.priceAdjustment != 0) ...[
@@ -571,9 +565,7 @@ class _OptionSelectionBottomSheetState
                       ? (option.priceAdjustment < 0
                           ? const Color(0xFFE65100).withValues(alpha: 0.8)
                           : const Color(0xFF2E7D32).withValues(alpha: 0.8))
-                      : outOfStock
-                          ? Colors.grey.shade400
-                          : Colors.grey.shade600,
+                      : Colors.grey.shade600,
                 ),
               ),
             ],
@@ -590,7 +582,7 @@ class _OptionSelectionBottomSheetState
                   borderRadius: BorderRadius.circular(10),
                 ),
                 child: Text(
-                  outOfStock ? 'Habis (0)' : '$maxServings',
+                  outOfStock ? '0' : '$maxServings',
                   style: GoogleFonts.poppins(
                     fontSize: 10,
                     fontWeight: FontWeight.w600,

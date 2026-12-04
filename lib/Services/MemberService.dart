@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:point_of_sales_app_v3/Services/TestingModeService.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -9,8 +11,10 @@ class MemberService {
   final FirebaseFirestore _firestore = FirebaseFirestore.instance;
   final DatabaseHelper _dbHelper = DatabaseHelper.instance;
 
-  /// Prevents overlapping background syncs when checkout opens repeatedly.
-  bool _backgroundRefreshRunning = false;
+  static const _memberCacheFreshness = Duration(minutes: 3);
+  int _cacheGeneration = 0;
+  Future<void> _cacheWrites = Future.value();
+  Future<void> _cacheTransition = Future.value();
   Future<void>? _syncFuture;
 
   MemberService._init() {
@@ -19,17 +23,26 @@ class MemberService {
   }
 
   void _handleModeChange() {
-    print('🔄 Testing mode changed, clearing and refreshing members cache...');
-    _clearLocalCacheAndRefresh();
+    final generation = ++_cacheGeneration;
+    _syncFuture = null;
+    _cacheTransition =
+        _writeCache(generation, () => _dbHelper.replaceMembers([]));
+    unawaited(initializeCache());
   }
 
-  Future<void> _clearLocalCacheAndRefresh() async {
-    await _dbHelper.clearMembers();
-    await fetchAndCacheMembers();
+  Future<void> _writeCache(int generation, Future<void> Function() write) {
+    final result = _cacheWrites.then((_) async {
+      if (generation == _cacheGeneration) await write();
+    });
+    _cacheWrites = result.catchError((Object error) {
+      print('⚠️ Members cache write failed: $error');
+    });
+    return result;
   }
 
-  // Initialization: Fetch and cache all members
+  // A fresh SQLite cache is ready to use while the rest of Home loads.
   Future<void> initializeCache() async {
+    final generation = _cacheGeneration;
     try {
       // Wait for authentication if not ready
       int authAttempts = 0;
@@ -38,9 +51,9 @@ class MemberService {
         authAttempts++;
       }
 
-      print('🔄 Initializing Members cache...');
-      await fetchAndCacheMembers();
-      print('✅ Members cache initialized.');
+      if (FirebaseAuth.instance.currentUser != null) {
+        await _refreshCacheIfStale(_memberCacheFreshness, generation);
+      }
     } catch (e) {
       print('❌ Error initializing members cache: $e');
     }
@@ -49,79 +62,81 @@ class MemberService {
   // Fetch all members from Firestore and update local cache
   Future<void> fetchAndCacheMembers() async {
     if (_syncFuture != null) return _syncFuture!;
-    
-    _syncFuture = _fetchAndCacheMembersImpl();
+    final generation = _cacheGeneration;
+    final collection = _firestore.collection(Col.name('Members'));
+    final sync = _fetchAndCacheMembersImpl(collection, generation);
+    _syncFuture = sync;
     try {
-      await _syncFuture;
+      await sync;
     } finally {
-      _syncFuture = null;
+      if (identical(_syncFuture, sync)) _syncFuture = null;
     }
   }
 
-  Future<void> _fetchAndCacheMembersImpl() async {
-    try {
-      final snapshot = await _firestore.collection(Col.name('Members')).get();
-      final members = snapshot.docs
-          .map((doc) => Member.fromFirestore(doc.id, doc.data()))
-          .toList();
-
-      if (members.isNotEmpty) {
-        // Clear old cache and insert new data
-        await _dbHelper.clearMembers();
-        await _dbHelper.insertMembers(members);
-        
-        // Update metadata for last sync time
-        await _dbHelper.setMetadata('members_last_sync', DateTime.now().toIso8601String());
-        print('📦 Cached ${members.length} members.');
-      }
-    } catch (e) {
-      print('❌ Error fetching members from Firestore: $e');
-      rethrow;
-    }
+  Future<void> _fetchAndCacheMembersImpl(
+    CollectionReference<Map<String, dynamic>> collection,
+    int generation,
+  ) async {
+    final snapshot =
+        await collection.get(const GetOptions(source: Source.server));
+    await _writeCache(
+        generation,
+        () => _dbHelper.replaceMembers(
+              snapshot.docs
+                  .map((doc) => Member.fromFirestore(doc.id, doc.data())),
+              syncedAt: DateTime.now(),
+            ));
   }
 
   // Get members from local cache
   Future<List<Member>> getCachedMembers() async {
-    return await _dbHelper.getAllMembers();
+    return searchCachedMembers('');
   }
 
   // Search members in local cache
   Future<List<Member>> searchCachedMembers(String query) async {
-    if (query.isEmpty) return getCachedMembers();
-    return await _dbHelper.searchMembers(query);
+    final generation = _cacheGeneration;
+    await _cacheTransition;
+    if (generation != _cacheGeneration) return [];
+    final members = await (query.isEmpty
+        ? _dbHelper.getAllMembers()
+        : _dbHelper.searchMembers(query));
+    return generation == _cacheGeneration ? members : [];
   }
 
   // Update a single member in cache (used when adding a member)
   Future<void> updateSingleMemberCache(Member member) async {
-    await _dbHelper.insertMember(member);
-    print('👤 Updated cache for member: ${member.name}');
+    await _writeCache(_cacheGeneration, () => _dbHelper.insertMember(member));
   }
 
   // Get a member by ID (from local cache first, then Firestore fallback)
   Future<Member?> getMemberById(String id) async {
+    final generation = _cacheGeneration;
+    final collection = _firestore.collection(Col.name('Members'));
     try {
+      await _cacheTransition;
+      if (generation != _cacheGeneration) return null;
       final cachedMember = await _dbHelper.getMemberById(id);
+      if (generation != _cacheGeneration) return null;
       if (cachedMember != null) return cachedMember;
 
       // Fallback to Firestore by document ID
-      final doc = await _firestore.collection(Col.name('Members')).doc(id).get();
+      final doc = await collection.doc(id).get();
+      if (generation != _cacheGeneration) return null;
       if (doc.exists && doc.data() != null) {
         final member = Member.fromFirestore(doc.id, doc.data()!);
-        await _dbHelper.insertMember(member);
-        return member;
+        await _writeCache(generation, () => _dbHelper.insertMember(member));
+        return generation == _cacheGeneration ? member : null;
       }
 
       // Fallback to Firestore by custom memberId field
-      final query = await _firestore
-          .collection(Col.name('Members'))
-          .where('memberId', isEqualTo: id)
-          .limit(1)
-          .get();
-      if (query.docs.isNotEmpty) {
+      final query =
+          await collection.where('memberId', isEqualTo: id).limit(1).get();
+      if (generation == _cacheGeneration && query.docs.isNotEmpty) {
         final firstDoc = query.docs.first;
         final member = Member.fromFirestore(firstDoc.id, firstDoc.data());
-        await _dbHelper.insertMember(member);
-        return member;
+        await _writeCache(generation, () => _dbHelper.insertMember(member));
+        return generation == _cacheGeneration ? member : null;
       }
     } catch (e) {
       print('❌ Error getting member by id ($id): $e');
@@ -138,30 +153,25 @@ class MemberService {
   /// Runs only if [members_last_sync] is missing or older than [minInterval].
   /// Safe to call when opening order confirmation; overlaps with user filling the form.
   void scheduleMembersCacheRefreshIfStale({
-    Duration minInterval = const Duration(minutes: 3),
+    Duration minInterval = _memberCacheFreshness,
   }) {
-    _scheduleMembersCacheRefreshIfStaleImpl(minInterval);
+    unawaited(_refreshCacheIfStale(minInterval, _cacheGeneration));
   }
 
-  Future<void> _scheduleMembersCacheRefreshIfStaleImpl(
+  Future<void> _refreshCacheIfStale(
     Duration minInterval,
+    int generation,
   ) async {
-    if (_backgroundRefreshRunning) return;
-    _backgroundRefreshRunning = true;
     try {
+      await _cacheTransition;
       final lastStr = await _dbHelper.getMetadata('members_last_sync');
-      if (lastStr != null) {
-        final last = DateTime.tryParse(lastStr);
-        if (last != null &&
-            DateTime.now().difference(last) < minInterval) {
-          return;
-        }
-      }
+      final last = lastStr == null ? null : DateTime.tryParse(lastStr);
+      final age = last == null ? null : DateTime.now().difference(last);
+      if (age != null && !age.isNegative && age < minInterval) return;
+      if (generation != _cacheGeneration) return;
       await fetchAndCacheMembers();
     } catch (e) {
       print('⚠️ Background members refresh failed: $e');
-    } finally {
-      _backgroundRefreshRunning = false;
     }
   }
 }

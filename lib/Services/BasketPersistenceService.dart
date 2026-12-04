@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:point_of_sales_app_v3/Classes/Pesanan.dart';
 import 'package:point_of_sales_app_v3/Services/TestingModeService.dart';
@@ -50,7 +52,8 @@ class BasketDraft {
   factory BasketDraft.fromMap(Map<String, dynamic> map) {
     return BasketDraft(
       items: (map['items'] as List<dynamic>? ?? [])
-          .map((i) => PesananObject.fromMap(Map<String, dynamic>.from(i as Map)))
+          .map(
+              (i) => PesananObject.fromMap(Map<String, dynamic>.from(i as Map)))
           .toList(),
       isTakeAway: map['isTakeAway'] == true,
       customerName: map['customerName']?.toString() ?? '',
@@ -75,45 +78,121 @@ class BasketDraft {
 /// Manages persisting and recovering in-progress basket drafts from local storage.
 class BasketPersistenceService {
   static const int maxDraftAgeHours = 12;
+  static const _saveDelay = Duration(milliseconds: 250);
+  static final _pendingSaves =
+      <String, ({Timer timer, BasketDraft Function() build})>{};
+  static Future<void> _writes = Future.value();
 
-  static String _storageKey() {
-    return Col.testingMode.value ? 'testing_pos_basket_draft' : 'pos_basket_draft';
+  static String _storageKey([bool? testingMode]) {
+    return (testingMode ?? Col.testingMode.value)
+        ? 'testing_pos_basket_draft'
+        : 'pos_basket_draft';
+  }
+
+  static void scheduleDraft(
+    BasketDraft Function() build, {
+    required bool testingMode,
+  }) {
+    final key = _storageKey(testingMode);
+    _cancelPendingSave(key);
+    _pendingSaves[key] = (
+      timer: Timer(_saveDelay, () => unawaited(_flush(key))),
+      build: build,
+    );
+  }
+
+  static Future<void> flushDraft({required bool testingMode}) =>
+      _flush(_storageKey(testingMode));
+
+  static Future<void> _flush(String key) async {
+    final save = _pendingSaves.remove(key);
+    if (save == null) return;
+    save.timer.cancel();
+    await _writeDraft(key, save.build());
+  }
+
+  static void _cancelPendingSave(String key) {
+    _pendingSaves.remove(key)?.timer.cancel();
   }
 
   /// Persist the given basket draft to local storage.
-  static Future<void> saveDraft(BasketDraft draft) async {
-    try {
-      if (draft.items.isEmpty && !draft.isEditMode && !draft.isSelfOrderMode) {
-        await clearDraft();
-        return;
-      }
+  static Future<void> saveDraft(BasketDraft draft) {
+    final key = _storageKey();
+    _cancelPendingSave(key);
+    return _writeDraft(key, draft);
+  }
 
-      final prefs = await SharedPreferences.getInstance();
-      final jsonString = jsonEncode(draft.toMap());
-      await prefs.setString(_storageKey(), jsonString);
+  static Future<void> _writeDraft(String key, BasketDraft? draft) async {
+    try {
+      final value = draft == null ||
+              (draft.items.isEmpty &&
+                  !draft.isEditMode &&
+                  !draft.isSelfOrderMode)
+          ? null
+          : jsonEncode(draft.toMap(), toEncodable: _encodeDraftValue);
+      _writes = _writes.then((_) async {
+        try {
+          final prefs = await SharedPreferences.getInstance();
+          if (value != null) {
+            await prefs.setString(key, value);
+          } else if (prefs.containsKey(key)) {
+            await prefs.remove(key);
+          }
+        } catch (e) {
+          print(
+              '⚠️ [BasketPersistenceService] Failed to persist basket draft: $e');
+        }
+      });
+      await _writes;
     } catch (e) {
-      print('⚠️ [BasketPersistenceService] Failed to save basket draft: $e');
+      print('⚠️ [BasketPersistenceService] Failed to encode basket draft: $e');
     }
+  }
+
+  static Object? _encodeDraftValue(Object? value) {
+    if (value is Timestamp) {
+      return {
+        '__basketTimestamp': [value.seconds, value.nanoseconds]
+      };
+    }
+    return (value as dynamic).toJson();
+  }
+
+  static Object? _decodeDraftValue(Object? key, Object? value) {
+    if (value is Map && value.length == 1) {
+      final timestamp = value['__basketTimestamp'];
+      if (timestamp is List &&
+          timestamp.length == 2 &&
+          timestamp[0] is int &&
+          timestamp[1] is int) {
+        return Timestamp(timestamp[0] as int, timestamp[1] as int);
+      }
+    }
+    return value;
   }
 
   /// Recover any previously stored draft. Returns null if no draft exists
   /// or if the draft has exceeded the maximum expiration duration (12 hours).
   static Future<BasketDraft?> loadDraft() async {
+    final key = _storageKey();
     try {
+      await _writes;
       final prefs = await SharedPreferences.getInstance();
-      final jsonString = prefs.getString(_storageKey());
+      final jsonString = prefs.getString(key);
       if (jsonString == null || jsonString.isEmpty) {
         return null;
       }
 
-      final Map<String, dynamic> decoded = jsonDecode(jsonString);
+      final Map<String, dynamic> decoded =
+          jsonDecode(jsonString, reviver: _decodeDraftValue);
       final draft = BasketDraft.fromMap(decoded);
 
       // Verify expiration
       final ageInHours = DateTime.now().difference(draft.savedAt).inHours;
       if (ageInHours >= maxDraftAgeHours) {
-        print('🕒 [BasketPersistenceService] Expired draft ($ageInHours hours old) discarded.');
-        await clearDraft();
+        print(
+            '🕒 [BasketPersistenceService] Expired draft ($ageInHours hours old) discarded.');
+        await _writeDraft(key, null);
         return null;
       }
 
@@ -125,12 +204,9 @@ class BasketPersistenceService {
   }
 
   /// Clear the persisted basket draft upon order completion or deliberate cancellation.
-  static Future<void> clearDraft() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.remove(_storageKey());
-    } catch (e) {
-      print('⚠️ [BasketPersistenceService] Failed to clear draft: $e');
-    }
+  static Future<void> clearDraft({bool? testingMode}) {
+    final key = _storageKey(testingMode);
+    _cancelPendingSave(key);
+    return _writeDraft(key, null);
   }
 }

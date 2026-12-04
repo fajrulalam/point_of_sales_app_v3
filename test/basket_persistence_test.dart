@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:point_of_sales_app_v3/Classes/Pesanan.dart';
@@ -75,6 +76,18 @@ void main() {
   });
 
   group('BasketPersistenceService', () {
+    test('an edit draft preserves its Firestore timestamp', () async {
+      final timestamp = Timestamp(1760000000, 123);
+      await BasketPersistenceService.saveDraft(BasketDraft(
+        items: const [],
+        isEditMode: true,
+        editOriginalData: {'waktuPesan': timestamp},
+        savedAt: DateTime.now(),
+      ));
+      final restored = await BasketPersistenceService.loadDraft();
+      expect(restored?.editOriginalData?['waktuPesan'], timestamp);
+    });
+
     test('saves and loads active draft properly', () async {
       final items = [
         PesananObject(

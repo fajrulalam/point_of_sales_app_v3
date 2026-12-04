@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:blue_thermal_printer/blue_thermal_printer.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
@@ -10,9 +12,15 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 class ConnectPrinterDialog extends StatefulWidget {
   final HomeController controller;
+  final Stream<QuerySnapshot>? activeOrdersStream;
+  final Stream<QuerySnapshot>? completedOrdersStream;
 
-  const ConnectPrinterDialog({Key? key, required this.controller})
-      : super(key: key);
+  const ConnectPrinterDialog({
+    Key? key,
+    required this.controller,
+    this.activeOrdersStream,
+    this.completedOrdersStream,
+  }) : super(key: key);
 
   @override
   State<ConnectPrinterDialog> createState() => _ConnectPrinterDialogState();
@@ -30,19 +38,50 @@ class _ConnectPrinterDialogState extends State<ConnectPrinterDialog>
   String? _reprintingOrderId;
   DateTime _selectedDate = DateTime.now();
   bool _isLoadingPrinters = true;
+  late final TextEditingController _wifiPasswordController;
+  bool _showWifiOnReceipt = false;
+  bool _obscureWifiPassword = false;
+  bool _isSavingSettings = false;
+  bool _hasEditedWifiSettings = false;
+  String _initialWifiPassword = '';
+  bool _initialShowWifiOnReceipt = false;
 
   @override
   void initState() {
     super.initState();
     _tabController = TabController(length: 2, vsync: this);
+    _initialWifiPassword = widget.controller.wifiPassword;
+    _initialShowWifiOnReceipt = widget.controller.showWifiPasswordOnReceipt;
+    _wifiPasswordController =
+        TextEditingController(text: _initialWifiPassword);
+    _showWifiOnReceipt = _initialShowWifiOnReceipt;
+    widget.controller.addListener(_syncWifiFromController);
     _syncPrinterState();
     getPrinters();
   }
 
   @override
   void dispose() {
+    widget.controller.removeListener(_syncWifiFromController);
+    _wifiPasswordController.dispose();
     _tabController.dispose();
     super.dispose();
+  }
+
+  void _syncWifiFromController() {
+    if (!mounted || _hasEditedWifiSettings) return;
+    final nextPassword = widget.controller.wifiPassword;
+    final nextShow = widget.controller.showWifiPasswordOnReceipt;
+    if (nextPassword == _initialWifiPassword &&
+        nextShow == _initialShowWifiOnReceipt) {
+      return;
+    }
+    setState(() {
+      _initialWifiPassword = nextPassword;
+      _initialShowWifiOnReceipt = nextShow;
+      _wifiPasswordController.text = nextPassword;
+      _showWifiOnReceipt = nextShow;
+    });
   }
 
   void _syncPrinterState() {
@@ -54,48 +93,165 @@ class _ConnectPrinterDialogState extends State<ConnectPrinterDialog>
   Widget build(BuildContext context) {
     return Dialog(
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-      child: Container(
-        width: 500,
-        height: 600,
-        padding: const EdgeInsets.all(24.0),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            _buildHeader(),
-            const SizedBox(height: 20),
-            _buildPrinterSection(),
-            const SizedBox(height: 20),
-            const Divider(),
-            const SizedBox(height: 12),
-            _buildReprintSection(),
-          ],
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 500, maxHeight: 660),
+        child: Padding(
+          padding: const EdgeInsets.all(24.0),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _buildHeader(),
+              const SizedBox(height: 16),
+              Expanded(
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final double reprintHeight =
+                        math.max(220.0, constraints.maxHeight - 245.0);
+                    return SingleChildScrollView(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          _buildPrinterSection(),
+                          const SizedBox(height: 16),
+                          _buildWifiSection(),
+                          const SizedBox(height: 12),
+                          const Divider(),
+                          const SizedBox(height: 8),
+                          SizedBox(
+                            height: reprintHeight,
+                            child: _buildReprintSection(),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
+  }
+
+  Future<void> _handleSavePressed() async {
+    if (_isSavingSettings) return;
+    final trimmedPassword = _wifiPasswordController.text.trim();
+
+    if (_showWifiOnReceipt && trimmedPassword.isEmpty) {
+      ScaffoldMessenger.of(context)
+        ..clearSnackBars()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(
+              'Masukkan password WiFi terlebih dahulu',
+              style: GoogleFonts.poppins(fontWeight: FontWeight.w500),
+            ),
+            backgroundColor: Colors.orange,
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      return;
+    }
+
+    final bool wifiChanged = trimmedPassword != _initialWifiPassword ||
+        _showWifiOnReceipt != _initialShowWifiOnReceipt;
+
+    if (wifiChanged) {
+      setState(() => _isSavingSettings = true);
+      try {
+        await widget.controller.saveWifiSettings(
+          password: trimmedPassword,
+          showOnReceipt: _showWifiOnReceipt,
+        );
+        if (mounted) {
+          ScaffoldMessenger.of(context)
+            ..clearSnackBars()
+            ..showSnackBar(
+              SnackBar(
+                content: Row(
+                  children: [
+                    const Icon(Icons.check_circle, color: Colors.white),
+                    const SizedBox(width: 12),
+                    Text(
+                      'Pengaturan WiFi berhasil disimpan',
+                      style: GoogleFonts.poppins(fontWeight: FontWeight.w500),
+                    ),
+                  ],
+                ),
+                backgroundColor: Colors.green,
+                behavior: SnackBarBehavior.floating,
+              ),
+            );
+        }
+      } catch (e) {
+        if (mounted) {
+          setState(() => _isSavingSettings = false);
+          ScaffoldMessenger.of(context)
+            ..clearSnackBars()
+            ..showSnackBar(
+              SnackBar(
+                content: Row(
+                  children: [
+                    const Icon(Icons.error, color: Colors.white),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        'Gagal menyimpan WiFi: ${UserMessageService.fromError(e)}',
+                        style: GoogleFonts.poppins(fontWeight: FontWeight.w500),
+                      ),
+                    ),
+                  ],
+                ),
+                backgroundColor: Colors.red,
+                behavior: SnackBarBehavior.floating,
+              ),
+            );
+        }
+        return;
+      }
+      if (mounted) {
+        setState(() => _isSavingSettings = false);
+      }
+    }
+
+    if (!mounted) return;
+    if (printerIsConnected) {
+      Navigator.pop(context, selectedDevice);
+    } else {
+      Navigator.pop(context);
+    }
   }
 
   Widget _buildHeader() {
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
-        Text(
-          'Pengaturan Printer',
-          style: GoogleFonts.poppins(
-            fontSize: 20,
-            fontWeight: FontWeight.bold,
-            color: Colors.black87,
+        Expanded(
+          child: Text(
+            'Pengaturan Printer',
+            overflow: TextOverflow.ellipsis,
+            style: GoogleFonts.poppins(
+              fontSize: 20,
+              fontWeight: FontWeight.bold,
+              color: Colors.black87,
+            ),
           ),
         ),
+        const SizedBox(width: 12),
         ElevatedButton.icon(
-          onPressed: () {
-            if (printerIsConnected) {
-              Navigator.pop(context, selectedDevice);
-            } else {
-              Navigator.pop(context);
-            }
-          },
-          icon: const Icon(Icons.save, size: 18),
+          onPressed: _isSavingSettings ? null : _handleSavePressed,
+          icon: _isSavingSettings
+              ? const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: Colors.white,
+                  ),
+                )
+              : const Icon(Icons.save, size: 18),
           label: const Text('Simpan'),
           style: ElevatedButton.styleFrom(
             backgroundColor: const Color(0xFF2E7D32),
@@ -225,6 +381,111 @@ class _ConnectPrinterDialogState extends State<ConnectPrinterDialog>
     );
   }
 
+  Widget _buildWifiSection() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Expanded(
+              child: Text(
+                'WiFi Pelanggan',
+                overflow: TextOverflow.ellipsis,
+                style: GoogleFonts.poppins(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  color: Colors.grey.shade700,
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Flexible(
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Flexible(
+                    child: Text(
+                      'Tampilkan di Struk',
+                      overflow: TextOverflow.ellipsis,
+                      style: GoogleFonts.poppins(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w500,
+                        color: Colors.grey.shade700,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Switch.adaptive(
+                    value: _showWifiOnReceipt,
+                    activeThumbColor: const Color(0xFF2E7D32),
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    onChanged: _isSavingSettings
+                        ? null
+                        : (value) {
+                            setState(() {
+                              _hasEditedWifiSettings = true;
+                              _showWifiOnReceipt = value;
+                            });
+                          },
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        TextField(
+          controller: _wifiPasswordController,
+          enabled: !_isSavingSettings,
+          obscureText: _obscureWifiPassword,
+          style: GoogleFonts.poppins(fontSize: 14, color: Colors.black87),
+          onChanged: (_) => _hasEditedWifiSettings = true,
+          decoration: InputDecoration(
+            hintText: 'Masukkan password WiFi',
+            hintStyle: GoogleFonts.poppins(
+              fontSize: 14,
+              color: Colors.grey.shade500,
+            ),
+            prefixIcon: Icon(
+              Icons.wifi,
+              size: 18,
+              color: Colors.grey.shade600,
+            ),
+            suffixIcon: IconButton(
+              icon: Icon(
+                _obscureWifiPassword ? Icons.visibility : Icons.visibility_off,
+                size: 18,
+                color: Colors.grey.shade600,
+              ),
+              tooltip: _obscureWifiPassword
+                  ? 'Lihat password'
+                  : 'Sembunyikan password',
+              onPressed: () {
+                setState(() => _obscureWifiPassword = !_obscureWifiPassword);
+              },
+            ),
+            isDense: true,
+            contentPadding:
+                const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(8),
+              borderSide: BorderSide(color: Colors.grey.shade300),
+            ),
+            enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(8),
+              borderSide: BorderSide(color: Colors.grey.shade300),
+            ),
+            focusedBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(8),
+              borderSide: const BorderSide(color: Color(0xFF2E7D32)),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   Future<void> _pickDate() async {
     final picked = await showDatePicker(
       context: context,
@@ -255,10 +516,9 @@ class _ConnectPrinterDialogState extends State<ConnectPrinterDialog>
     final String dateLabel =
         isToday ? 'Hari Ini' : DateFormat('dd MMM yyyy').format(_selectedDate);
 
-    return Expanded(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
@@ -317,7 +577,6 @@ class _ConnectPrinterDialogState extends State<ConnectPrinterDialog>
             ),
           ),
         ],
-      ),
     );
   }
 
@@ -328,14 +587,15 @@ class _ConnectPrinterDialogState extends State<ConnectPrinterDialog>
         _selectedDate.year, _selectedDate.month, _selectedDate.day, 23, 59, 59);
 
     return StreamBuilder<QuerySnapshot>(
-      stream: FirebaseFirestore.instance
-          .collection(Col.name('Status'))
-          .where('waktuPesan',
-              isGreaterThanOrEqualTo: Timestamp.fromDate(startOfDay))
-          .where('waktuPesan',
-              isLessThanOrEqualTo: Timestamp.fromDate(endOfDay))
-          .orderBy('waktuPesan', descending: true)
-          .snapshots(),
+      stream: widget.activeOrdersStream ??
+          FirebaseFirestore.instance
+              .collection(Col.name('Status'))
+              .where('waktuPesan',
+                  isGreaterThanOrEqualTo: Timestamp.fromDate(startOfDay))
+              .where('waktuPesan',
+                  isLessThanOrEqualTo: Timestamp.fromDate(endOfDay))
+              .orderBy('waktuPesan', descending: true)
+              .snapshots(),
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting) {
           return const Center(child: CircularProgressIndicator());
@@ -380,14 +640,15 @@ class _ConnectPrinterDialogState extends State<ConnectPrinterDialog>
         _selectedDate.year, _selectedDate.month, _selectedDate.day, 23, 59, 59);
 
     return StreamBuilder<QuerySnapshot>(
-      stream: FirebaseFirestore.instance
-          .collection(Col.name('RecentlyServed'))
-          .where('timestampServe',
-              isGreaterThanOrEqualTo: Timestamp.fromDate(startOfDay))
-          .where('timestampServe',
-              isLessThanOrEqualTo: Timestamp.fromDate(endOfDay))
-          .orderBy('timestampServe', descending: true)
-          .snapshots(),
+      stream: widget.completedOrdersStream ??
+          FirebaseFirestore.instance
+              .collection(Col.name('RecentlyServed'))
+              .where('timestampServe',
+                  isGreaterThanOrEqualTo: Timestamp.fromDate(startOfDay))
+              .where('timestampServe',
+                  isLessThanOrEqualTo: Timestamp.fromDate(endOfDay))
+              .orderBy('timestampServe', descending: true)
+              .snapshots(),
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting) {
           return const Center(child: CircularProgressIndicator());

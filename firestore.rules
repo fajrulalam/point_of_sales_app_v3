@@ -149,7 +149,86 @@ service cloud.firestore {
     match /MonthlyFinancialReport/{id} { allow read, write, update, delete: if true; }
     match /YearlyFinancialReport/{id} { allow read, write, update, delete: if true; }
     match /Status/{id} { allow read, write, delete, update: if true; }
-    match /Expenses/{id} { allow read, write: if isAuthenticated(); }
+    function isPayrollOwner() {
+      return isAuthenticated() &&
+        get(/databases/$(database)/documents/PayrollOwners/$(request.auth.uid)).data.enabled == true;
+    }
+
+    function existingPayrollExpense(id) {
+      return id.matches("payroll-.*") || resource.data.get("payrollWeekStart", "") != "";
+    }
+
+    function incomingPayrollExpense(id) {
+      return id.matches("payroll-.*") || request.resource.data.get("payrollWeekStart", "") != "";
+    }
+
+    function validPayrollExpenseCreate(id, weekCollection) {
+      let entry = request.resource.data;
+      let weekStart = entry.get("payrollWeekStart", "");
+      let week = /databases/$(database)/documents/$(weekCollection)/$(weekStart);
+      return isPayrollOwner() &&
+        weekStart.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}") && id == "payroll-" + weekStart &&
+        entry.keys().hasOnly(["amount", "category", "sourceAccount", "canteenId",
+          "timestamp", "addedFromDashboardWeb", "payrollWeekStart"]) &&
+        entry.amount is int && entry.amount > 0 &&
+        entry.category == "Gaji Mingguan" && entry.sourceAccount == "cash" &&
+        entry.canteenId == "canteen375_plazaUnipdu" && entry.addedFromDashboardWeb == true &&
+        (!exists(week) || get(week).data.status == "draft") &&
+        existsAfter(week) && getAfter(week).data.status == "finalized" &&
+        getAfter(week).data.expenseId == id && getAfter(week).data.total == entry.amount &&
+        getAfter(week).data.paymentTimestamp == entry.timestamp;
+    }
+
+    function validPayrollWeek(weekStart, expenseCollection) {
+      let data = request.resource.data;
+      let expense = /databases/$(database)/documents/$(expenseCollection)/$("payroll-" + weekStart);
+      return weekStart.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}") && (
+        (data.status == "draft" &&
+          data.keys().hasOnly(["status", "revision", "draft", "updatedBy"]) &&
+          data.revision is int && data.revision > 0 && data.draft is map &&
+          data.updatedBy == request.auth.uid) ||
+        (data.status == "finalized" &&
+          data.keys().hasOnly(["status", "paymentTimestamp", "balanceSyncPending", "total",
+            "expenseId", "postedBy", "postedAt", "view"]) &&
+          data.paymentTimestamp is timestamp && data.paymentTimestamp <= request.time &&
+          data.postedAt is timestamp && data.postedBy == request.auth.uid &&
+          data.total is int && data.total >= 0 && data.view is map &&
+          ((data.total == 0 && data.expenseId == null && data.balanceSyncPending == false) ||
+            (data.total > 0 && data.expenseId == "payroll-" + weekStart && data.balanceSyncPending == true &&
+              existsAfter(expense) && getAfter(expense).data.payrollWeekStart == weekStart &&
+              getAfter(expense).data.amount == data.total)))
+      );
+    }
+
+    function canUpdatePayrollWeek(weekStart, expenseCollection) {
+      return isPayrollOwner() && (
+        (resource.data.status == "draft" && validPayrollWeek(weekStart, expenseCollection)) ||
+        (resource.data.status == "finalized" && resource.data.balanceSyncPending == true &&
+          request.resource.data.balanceSyncPending == false &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(["balanceSyncPending"]))
+      );
+    }
+
+    match /PayrollOwners/{uid} {
+      allow get: if isAuthenticated() && request.auth.uid == uid;
+    }
+    match /PayrollWeeks/{weekStart} {
+      allow get: if isPayrollOwner();
+      allow create: if isPayrollOwner() && validPayrollWeek(weekStart, "Expenses");
+      allow update: if canUpdatePayrollWeek(weekStart, "Expenses");
+    }
+    match /zTesting_PayrollWeeks/{weekStart} {
+      allow get: if isPayrollOwner();
+      allow create: if isPayrollOwner() && validPayrollWeek(weekStart, "zTesting_Expenses");
+      allow update: if canUpdatePayrollWeek(weekStart, "zTesting_Expenses");
+    }
+    match /Expenses/{id} {
+      allow read: if isAuthenticated();
+      allow create: if (isAuthenticated() && !incomingPayrollExpense(id)) ||
+        validPayrollExpenseCreate(id, "PayrollWeeks");
+      allow update: if isAuthenticated() && !existingPayrollExpense(id) && !incomingPayrollExpense(id);
+      allow delete: if isAuthenticated() && !existingPayrollExpense(id);
+    }
     match /CashflowSettings/{id} { allow read: if isAuthenticated(); allow write: if isAdmin(); }
     match /RecentlyServed/{id} { allow read, write, delete, update: if true; }
 
@@ -353,7 +432,12 @@ service cloud.firestore {
     }
     match /zTesting_MonthlyFinancialReport/{id} { allow read, write, update, delete: if true; }
     match /zTesting_YearlyFinancialReport/{id} { allow read, write, update, delete: if true; }
-    match /zTesting_Expenses/{id} { allow read, write: if true; }
+    match /zTesting_Expenses/{id} {
+      allow read: if true;
+      allow create: if !incomingPayrollExpense(id) || validPayrollExpenseCreate(id, "zTesting_PayrollWeeks");
+      allow update: if !existingPayrollExpense(id) && !incomingPayrollExpense(id);
+      allow delete: if !existingPayrollExpense(id);
+    }
     match /zTesting_Status/{id} { allow read, write, update, delete: if true; }
     match /zTesting_RecentlyServed/{id} { allow read, write, delete, update: if true; }
     match /zTesting_Members/{uid} {

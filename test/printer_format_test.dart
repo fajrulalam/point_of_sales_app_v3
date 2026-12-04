@@ -87,4 +87,51 @@ void main() {
       expect(lineRightEmpty.length, 32);
     });
   });
+
+  group('WiFi password receipt footer formatting tests (58mm 32-character limit)',
+      () {
+    test('Returns empty list when password is empty or whitespace', () {
+      expect(HomeController.formatWifiFooterLines(''), isEmpty);
+      expect(HomeController.formatWifiFooterLines('   \t '), isEmpty);
+    });
+
+    test('Formats standard WiFi password centered within 32 chars', () {
+      final lines = HomeController.formatWifiFooterLines('  kopi375ok  ');
+
+      expect(lines, [
+        '--------------------------------',
+        'Password WiFi',
+        'kopi375ok',
+        '--------------------------------',
+      ]);
+      for (final line in lines) {
+        expect(line.length, lessThanOrEqualTo(32));
+      }
+    });
+
+    test('Keeps exact 32-character password on a single line', () {
+      const pwd32 = '12345678901234567890123456789012';
+      final lines = HomeController.formatWifiFooterLines(pwd32);
+
+      expect(lines.length, 4);
+      expect(lines[2], pwd32);
+      expect(lines[2].length, 32);
+    });
+
+    test('Wraps >32-character password without truncating any characters', () {
+      const longPwd = 'canteen375_unipdu_plaza_wifi_2026_pass';
+      final lines = HomeController.formatWifiFooterLines(longPwd);
+
+      expect(lines.length, 5);
+      expect(lines[0], '--------------------------------');
+      expect(lines[1], 'Password WiFi');
+      expect(lines[2], 'canteen375_unipdu_plaza_wifi_202');
+      expect(lines[3], '6_pass');
+      expect(lines[4], '--------------------------------');
+      expect(lines[2] + lines[3], longPwd);
+      for (final line in lines) {
+        expect(line.length, lessThanOrEqualTo(32));
+      }
+    });
+  });
 }

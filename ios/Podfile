@@ -1,5 +1,4 @@
-# Uncomment this line to define a global platform for your project
-# platform :ios, '12.0'
+platform :ios, '15.0'
 
 # CocoaPods analytics sends network stats synchronously affecting flutter build latency.
 ENV['COCOAPODS_DISABLE_STATS'] = 'true'
@@ -32,13 +31,48 @@ target 'Runner' do
   use_modular_headers!
 
   flutter_install_all_ios_pods File.dirname(File.realpath(__FILE__))
-  target 'RunnerTests' do
-    inherit! :search_paths
-  end
 end
 
 post_install do |installer|
   installer.pods_project.targets.each do |target|
     flutter_additional_ios_build_settings(target)
+
+    # These FlutterFire versions import the legacy Firebase umbrella header.
+    if %w[cloud_firestore firebase_auth firebase_database firebase_storage].include?(target.name)
+      target.build_configurations.each do |configuration|
+        configuration.build_settings['CLANG_ALLOW_NON_MODULAR_INCLUDES_IN_FRAMEWORK_MODULES'] = 'YES'
+      end
+    end
+
+    next unless target.name == 'BoringSSL-GRPC'
+
+    # The pinned pod passes an Xcode build setting as a Clang flag.
+    target.source_build_phase.files.each do |file|
+      flags = file.settings&.fetch('COMPILER_FLAGS', nil)
+      next unless flags
+
+      file.settings['COMPILER_FLAGS'] = flags.split
+        .reject { |flag| flag == '-GCC_WARN_INHIBIT_ALL_WARNINGS' }
+        .join(' ')
+    end
+  end
+
+  # Both pinned gRPC pods ship a copy of this header.
+  %w[gRPC-Core gRPC-C++].each do |pod_name|
+    sequence_header = installer.sandbox.pod_dir(pod_name)
+      .join('src/core/lib/promise/detail/basic_seq.h')
+    next unless sequence_header.file?
+
+    source = sequence_header.read
+    corrected = source.gsub('Traits::template CallSeqFactory(', 'Traits::template CallSeqFactory<>(')
+    next if corrected == source
+
+    permissions = sequence_header.stat.mode & 0o777
+    begin
+      sequence_header.chmod(permissions | 0o200)
+      sequence_header.write(corrected)
+    ensure
+      sequence_header.chmod(permissions)
+    end
   end
 end

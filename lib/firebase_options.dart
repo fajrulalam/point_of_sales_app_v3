@@ -54,7 +54,8 @@ class DefaultFirebaseOptions {
     appId: '1:932379156472:android:013cd61d44258e9155c00d',
     messagingSenderId: '932379156472',
     projectId: 'point-of-sales-app-25e2b',
-    databaseURL: 'https://point-of-sales-app-25e2b-default-rtdb.asia-southeast1.firebasedatabase.app',
+    databaseURL:
+        'https://point-of-sales-app-25e2b-default-rtdb.asia-southeast1.firebasedatabase.app',
     storageBucket: 'point-of-sales-app-25e2b.appspot.com',
   );
 
@@ -63,10 +64,41 @@ class DefaultFirebaseOptions {
     appId: '1:932379156472:ios:9c3333fe6ec5b3a255c00d',
     messagingSenderId: '932379156472',
     projectId: 'point-of-sales-app-25e2b',
-    databaseURL: 'https://point-of-sales-app-25e2b-default-rtdb.asia-southeast1.firebasedatabase.app',
+    databaseURL:
+        'https://point-of-sales-app-25e2b-default-rtdb.asia-southeast1.firebasedatabase.app',
     storageBucket: 'point-of-sales-app-25e2b.appspot.com',
-    iosClientId: '932379156472-f5c96lnckhk29b2pj0qi4mtfk97h7k8d.apps.googleusercontent.com',
+    iosClientId:
+        '932379156472-f5c96lnckhk29b2pj0qi4mtfk97h7k8d.apps.googleusercontent.com',
     iosBundleId: 'com.example.pointOfSalesAppV3',
+  );
+
+  static bool get _isIos =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
+
+  static FirebaseOptions get eSantrenForCurrentPlatform =>
+      _isIos ? _eSantrenIos : eSantrenWeb;
+
+  static FirebaseOptions get warehouseForCurrentPlatform =>
+      _isIos ? _warehouseIos : warehouseWeb;
+
+  static const FirebaseOptions _eSantrenIos = FirebaseOptions(
+    apiKey: "AIzaSyBqIRg1M8mBvtNiqdYMM2J7ye8U8XY5orM",
+    appId: "1:385003370337:ios:9cbbe4d0161958d6d47720",
+    messagingSenderId: "385003370337",
+    projectId: "e-santren",
+    storageBucket: "e-santren.appspot.com",
+    iosClientId:
+        "385003370337-9anl1dvrc99l1ccdeqb3pmkanq8q7b35.apps.googleusercontent.com",
+    iosBundleId: "com.example.pointOfSalesAppV3",
+  );
+
+  static const FirebaseOptions _warehouseIos = FirebaseOptions(
+    apiKey: "AIzaSyCxVycN6WOIUZkbv2gQhcNTiy--si79yvE",
+    appId: "1:172820556352:ios:20cef54648f31a91f64da5",
+    messagingSenderId: "172820556352",
+    projectId: "warehouse-375",
+    storageBucket: "warehouse-375.firebasestorage.app",
+    iosBundleId: "com.example.pointOfSalesAppV3",
   );
 
   static const FirebaseOptions eSantrenWeb = FirebaseOptions(

@@ -1,3 +1,4 @@
+import 'package:point_of_sales_app_v3/Classes/AppColors.dart';
 import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -13,9 +14,9 @@ class LoginScreen extends StatefulWidget {
 }
 
 class _LoginScreenState extends State<LoginScreen> {
-  static const _teal = Color(0xFF069494);
-  static const _tealDark = Color(0xFF004D4D);
-  static const _tealLight = Color(0xFFE0F4F4);
+  static const _blue = AppColors.darkBlue;
+  static const _blueDark = AppColors.deepBlue;
+  static const _blueLight = AppColors.paleBlue;
   static const _yellow = Color(0xFFF5C518);
 
   static const String _correctPin = '375375';
@@ -135,7 +136,7 @@ class _LoginScreenState extends State<LoginScreen> {
         _employees.where((e) => e != _selectedEmployee).toList();
 
     return Scaffold(
-      backgroundColor: _tealDark,
+      backgroundColor: _blueDark,
       body: SafeArea(
         child: LayoutBuilder(
           builder: (context, constraints) {
@@ -175,11 +176,11 @@ class _LoginScreenState extends State<LoginScreen> {
                                 Container(
                                   padding: const EdgeInsets.all(14),
                                   decoration: const BoxDecoration(
-                                    color: _tealLight,
+                                    color: _blueLight,
                                     shape: BoxShape.circle,
                                   ),
                                   child: const Icon(Icons.storefront_rounded,
-                                      size: 48, color: _teal),
+                                      size: 48, color: _blue),
                                 ),
                                 const SizedBox(height: 12),
                                 Text(
@@ -187,7 +188,7 @@ class _LoginScreenState extends State<LoginScreen> {
                                   style: GoogleFonts.poppins(
                                     fontSize: 20,
                                     fontWeight: FontWeight.bold,
-                                    color: _tealDark,
+                                    color: _blueDark,
                                   ),
                                 ),
                                 Text(
@@ -208,12 +209,12 @@ class _LoginScreenState extends State<LoginScreen> {
                                         horizontal: 16, vertical: 12),
                                     decoration: BoxDecoration(
                                       color: _selectedEmployee != null
-                                          ? _tealLight
+                                          ? _blueLight
                                           : Colors.grey.shade50,
                                       borderRadius: BorderRadius.circular(12),
                                       border: Border.all(
                                         color: _selectedEmployee != null
-                                            ? _teal
+                                            ? _blue
                                             : Colors.grey.shade300,
                                         width: 1.5,
                                       ),
@@ -248,7 +249,7 @@ class _LoginScreenState extends State<LoginScreen> {
                                                       : FontWeight.normal,
                                               fontSize: 15,
                                               color: _selectedEmployee != null
-                                                  ? _tealDark
+                                                  ? _blueDark
                                                   : Colors.grey.shade400,
                                             ),
                                           ),
@@ -260,7 +261,7 @@ class _LoginScreenState extends State<LoginScreen> {
                                           child: Icon(
                                             Icons.keyboard_arrow_down_rounded,
                                             color: _selectedEmployee != null
-                                                ? _teal
+                                                ? _blue
                                                 : Colors.grey.shade400,
                                           ),
                                         ),
@@ -302,11 +303,11 @@ class _LoginScreenState extends State<LoginScreen> {
                                               decoration: BoxDecoration(
                                                 shape: BoxShape.circle,
                                                 color: filled
-                                                    ? _teal
+                                                    ? _blue
                                                     : Colors.grey.shade300,
                                                 border: Border.all(
                                                   color: filled
-                                                      ? _teal
+                                                      ? _blue
                                                       : Colors.grey.shade400,
                                                   width: 1.5,
                                                 ),
@@ -346,7 +347,7 @@ class _LoginScreenState extends State<LoginScreen> {
                                             padding: EdgeInsets.symmetric(
                                                 vertical: 28),
                                             child: CircularProgressIndicator(
-                                                color: _teal),
+                                                color: _blue),
                                           )
                                         else
                                           _buildNumberPad(),
@@ -415,7 +416,7 @@ class _LoginScreenState extends State<LoginScreen> {
             bottomLeft: Radius.circular(12),
             bottomRight: Radius.circular(12),
           ),
-          border: Border.all(color: _teal, width: 1.5),
+          border: Border.all(color: _blue, width: 1.5),
           boxShadow: [
             BoxShadow(
               color: Colors.black.withOpacity(0.1),
@@ -468,7 +469,7 @@ class _LoginScreenState extends State<LoginScreen> {
       width: 36,
       height: 36,
       decoration: BoxDecoration(
-        color: isSelected ? _teal : Colors.grey.shade200,
+        color: isSelected ? _blue : Colors.grey.shade200,
         shape: BoxShape.circle,
       ),
       child: Center(

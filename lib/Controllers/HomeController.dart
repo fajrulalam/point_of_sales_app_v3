@@ -1,12 +1,9 @@
 import 'dart:async';
-import 'dart:io';
 import 'dart:ui' as ui;
-import 'package:google_fonts/google_fonts.dart';
-import 'package:image/image.dart' as img;
-import 'package:path_provider/path_provider.dart';
 import 'package:blue_thermal_printer/blue_thermal_printer.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
@@ -75,11 +72,19 @@ class HomeController extends ChangeNotifier {
   BluetoothDevice? selectedDevice;
   BlueThermalPrinter printer = BlueThermalPrinter.instance;
   bool printerIsConnected = false;
-  Future<void> _receiptPrintQueue = Future<void>.value();
+  static Future<void> _receiptPrintQueue = Future<void>.value();
+  static const _receiptHeaderWidth = 384;
+  static const _receiptHeaderHeight = 140;
+  static Future<Uint8List>? _receiptHeaderBytes;
+  String wifiPassword = '';
+  bool showWifiPasswordOnReceipt = false;
 
   Timer? timer;
 
   // Persisted Draft & Caches
+  final _draftTestingMode = Col.testingMode.value;
+  final _basketRevision = ValueNotifier<int>(0);
+  ValueListenable<int> get basketChanges => _basketRevision;
   BasketDraft? restoredDraft;
   String _cachedCustomerName = '';
   String _cachedUangYangDiterima = '';
@@ -95,7 +100,9 @@ class HomeController extends ChangeNotifier {
     }
 
     // Restore any draft basket that was in progress before the app was backgrounded/restarted
+    if (_disposed) return;
     await restoreBasketDraft();
+    if (_disposed) return;
 
     getMenu();
     getListGambar();
@@ -113,6 +120,7 @@ class HomeController extends ChangeNotifier {
   Future<BasketDraft?> restoreBasketDraft() async {
     try {
       final draft = await BasketPersistenceService.loadDraft();
+      if (_disposed) return null;
       if (draft != null) {
         restoredDraft = draft;
         pesananList = List<PesananObject>.from(draft.items);
@@ -138,37 +146,44 @@ class HomeController extends ChangeNotifier {
   }
 
   void saveCurrentBasketDraft({
-    String? customerName,
-    String? uangYangDiterima,
-    String? selectedMemberId,
+    required String customerName,
+    required String uangYangDiterima,
+    required String? selectedMemberId,
   }) {
-    if (customerName != null) _cachedCustomerName = customerName;
-    if (uangYangDiterima != null) _cachedUangYangDiterima = uangYangDiterima;
-    if (selectedMemberId != null) _cachedSelectedMemberId = selectedMemberId;
-
-    if (pesananList.isNotEmpty || isEditMode || isSelfOrderMode) {
-      BasketPersistenceService.saveDraft(
-        BasketDraft(
-          items: pesananList,
-          isTakeAway: isTakeAway,
-          customerName: _cachedCustomerName,
-          uangYangDiterima: _cachedUangYangDiterima,
-          selectedMemberId: _cachedSelectedMemberId,
-          isEditMode: isEditMode,
-          editDocumentId: editDocumentId,
-          editOriginalData: editOriginalData,
-          isSelfOrderMode: isSelfOrderMode,
-          currentSelfOrder: currentSelfOrder?.toMap(),
-          savedAt: DateTime.now(),
-        ),
-      );
-    } else {
-      BasketPersistenceService.clearDraft();
+    if (customerName != _cachedCustomerName ||
+        uangYangDiterima != _cachedUangYangDiterima ||
+        selectedMemberId != _cachedSelectedMemberId) {
+      _cachedCustomerName = customerName;
+      _cachedUangYangDiterima = uangYangDiterima;
+      _cachedSelectedMemberId = selectedMemberId;
+      _persistBasketDraft();
     }
   }
 
+  Future<void> flushBasketDraft() =>
+      BasketPersistenceService.flushDraft(testingMode: _draftTestingMode);
+
   void _persistBasketDraft() {
-    saveCurrentBasketDraft();
+    if (pesananList.isEmpty && !isEditMode && !isSelfOrderMode) {
+      unawaited(BasketPersistenceService.clearDraft(testingMode: _draftTestingMode));
+      return;
+    }
+    BasketPersistenceService.scheduleDraft(
+      () => BasketDraft(
+        items: pesananList,
+        isTakeAway: isTakeAway,
+        customerName: _cachedCustomerName,
+        uangYangDiterima: _cachedUangYangDiterima,
+        selectedMemberId: _cachedSelectedMemberId,
+        isEditMode: isEditMode,
+        editDocumentId: editDocumentId,
+        editOriginalData: editOriginalData,
+        isSelfOrderMode: isSelfOrderMode,
+        currentSelfOrder: currentSelfOrder?.toMap(),
+        savedAt: DateTime.now(),
+      ),
+      testingMode: _draftTestingMode,
+    );
   }
 
   // Menu Management
@@ -224,6 +239,18 @@ class HomeController extends ChangeNotifier {
       }
     }));
 
+    // Stream shared canteen settings (e.g. customer WiFi password on receipts)
+    _subscriptions.add(FirebaseFirestore.instance
+        .collection(Col.name('Canteens'))
+        .doc('canteen375')
+        .collection('Metadata')
+        .doc('Settings')
+        .snapshots()
+        .listen((snapshot) {
+      if (_disposed) return;
+      applyWifiSettingsFromMap(snapshot.data());
+    }));
+
     // Stream option groups for use in ordering flow
     _subscriptions
         .add(OptionGroupService().getOptionGroupsStream().listen((groups) {
@@ -231,6 +258,8 @@ class HomeController extends ChangeNotifier {
       optionGroups = groups;
       notifyListeners();
     }));
+
+    _subscriptions.add(InventoryService().watchOrderingInventory());
   }
 
   void getListGambar() {
@@ -336,7 +365,6 @@ class HomeController extends ChangeNotifier {
     editDocumentId = null;
     editOriginalData = null;
     pesananList.clear();
-    BasketPersistenceService.clearDraft();
     getTotal();
     notifyListeners();
   }
@@ -373,7 +401,6 @@ class HomeController extends ChangeNotifier {
     isSelfOrderMode = false;
     currentSelfOrder = null;
     pesananList.clear();
-    BasketPersistenceService.clearDraft();
     getTotal();
     notifyListeners();
   }
@@ -381,120 +408,109 @@ class HomeController extends ChangeNotifier {
   // -----------------------
 
   // Order Management
-  bool _addToOrderLock = false;
+  void addToOrder(MenuObject menu, bool isTakeAway,
+      {List<SelectedOption>? options, int quantity = 1}) {
+    final selectedOpts = options ?? const [];
+    final matchKey = PesananObject(
+      menuItemId: menu.id,
+      namaPesanan: menu.namaMenu,
+      harga: menu.harga,
+      selectedOptions: selectedOpts,
+    ).orderKey;
+    final orderIndex =
+        pesananList.indexWhere((element) => element.orderKey == matchKey);
+    final existingOrder = orderIndex == -1 ? null : pesananList[orderIndex];
+    final newQuantity = (existingOrder?.totalQuantity ?? 0) + quantity;
 
-  Future<void> addToOrder(MenuObject menu, bool isTakeAway,
-      {List<SelectedOption>? options, int quantity = 1}) async {
-    if (_addToOrderLock) return;
-    _addToOrderLock = true;
-
-    try {
-      final selectedOpts = options ?? const [];
-
-      final matchKey = PesananObject(
-        menuItemId: menu.id,
-        namaPesanan: menu.namaMenu,
-        harga: menu.harga,
-        selectedOptions: selectedOpts,
-      ).orderKey;
-
-      int orderIndex =
-          pesananList.indexWhere((element) => element.orderKey == matchKey);
-
-      int newQuantity = quantity;
-      if (orderIndex != -1) {
-        newQuantity = pesananList[orderIndex].totalQuantity + quantity;
-      }
-
-      final inventoryService = InventoryService();
-      final optionIngredients = _resolveOptionIngredients(selectedOpts);
-      final availability = await inventoryService.checkOrderAvailability(
-        menu,
-        optionIngredients,
-        newQuantity,
-      );
-
-      if (!availability.isAvailable) {
-        onShowMessage?.call(
-          'Tidak bisa menambah ${menu.namaMenu}: ${availability.message}',
-          isError: true,
-        );
-        return;
-      }
-
-      if (availability.hasWarning) {
-        onShowMessage?.call(
-          'Peringatan: ${availability.message}',
-          isError: false,
-        );
-      }
-
-      // Re-check after the async gap to prevent duplicate rows from rapid taps
-      orderIndex =
-          pesananList.indexWhere((element) => element.orderKey == matchKey);
-
-      if (orderIndex == -1) {
-        pesananList.add(PesananObject(
-          menuItemId: menu.id,
-          namaPesanan: menu.namaMenu,
-          harga: menu.harga,
-          dineInQuantity: isTakeAway ? 0 : quantity,
-          takeAwayQuantity: isTakeAway ? quantity : 0,
-          selectedOptions: selectedOpts,
-        ));
-      } else {
-        if (isTakeAway) {
-          pesananList[orderIndex].takeAwayQuantity += quantity;
-        } else {
-          pesananList[orderIndex].dineInQuantity += quantity;
-        }
-      }
-      getTotal();
-    } finally {
-      _addToOrderLock = false;
-    }
-  }
-
-  Future<void> incrementDineIn(int index) async {
-    // Find the menu object for this order
-    final menuItem = menuObjectList.firstWhere(
-      (menu) => menu.namaMenu == pesananList[index].namaPesanan,
-      orElse: () => menuObjectList.first,
-    );
-
-    // Calculate the new quantity we're trying to reach
-    final newQuantity = pesananList[index].dineInQuantity + 1;
-    final totalNewQuantity = newQuantity + pesananList[index].takeAwayQuantity;
-
-    // Check availability (menu + option ingredients aggregated)
-    final inventoryService = InventoryService();
-    final optionIngredients =
-        _resolveOptionIngredients(pesananList[index].selectedOptions);
-    final availability = await inventoryService.checkOrderAvailability(
-      menuItem,
-      optionIngredients,
-      totalNewQuantity,
+    final availability = InventoryService().checkCachedOrderAvailability(
+      menu,
+      _resolveOptionIngredients(selectedOpts),
+      newQuantity,
     );
 
     if (!availability.isAvailable) {
-      // Data missing error (e.g. ingredient not found) - still block
       onShowMessage?.call(
-        'Tidak bisa menambah ${menuItem.namaMenu}: ${availability.message}',
+        'Tidak bisa menambah ${menu.namaMenu}: ${availability.message}',
         isError: true,
       );
-      return; // Don't increment
+      return;
     }
 
     if (availability.hasWarning) {
-      // Show warning but proceed
       onShowMessage?.call(
         'Peringatan: ${availability.message}',
         isError: false,
       );
     }
 
-    // If available (or warned), increment
-    pesananList[index].dineInQuantity++;
+    if (existingOrder == null) {
+      pesananList.add(PesananObject(
+        menuItemId: menu.id,
+        namaPesanan: menu.namaMenu,
+        harga: menu.harga,
+        dineInQuantity: isTakeAway ? 0 : quantity,
+        takeAwayQuantity: isTakeAway ? quantity : 0,
+        selectedOptions: selectedOpts,
+      ));
+    } else if (isTakeAway) {
+      existingOrder.takeAwayQuantity += quantity;
+    } else {
+      existingOrder.dineInQuantity += quantity;
+    }
+    getTotal();
+  }
+
+  MenuObject _menuForBasketItem(PesananObject item) {
+    return menuObjectList.firstWhere(
+      (menu) => menu.id == item.menuItemId,
+      orElse: () => menuObjectList.firstWhere(
+        (menu) => menu.namaMenu == item.namaPesanan,
+        orElse: () => MenuObject(
+          id: item.menuItemId,
+          namaMenu: item.namaPesanan,
+          harga: item.harga,
+          isMakanan: true,
+          imagePath: '',
+        ),
+      ),
+    );
+  }
+
+  void incrementDineIn(int index) =>
+      _incrementBasketQuantity(index, isTakeAway: false);
+
+  void incrementTakeAway(int index) =>
+      _incrementBasketQuantity(index, isTakeAway: true);
+
+  void _incrementBasketQuantity(int index, {required bool isTakeAway}) {
+    final order = pesananList[index];
+    final menu = _menuForBasketItem(order);
+    final availability = InventoryService().checkCachedOrderAvailability(
+      menu,
+      _resolveOptionIngredients(order.selectedOptions),
+      order.totalQuantity + 1,
+    );
+
+    if (!availability.isAvailable) {
+      onShowMessage?.call(
+        'Tidak bisa menambah ${menu.namaMenu}: ${availability.message}',
+        isError: true,
+      );
+      return;
+    }
+
+    if (availability.hasWarning) {
+      onShowMessage?.call(
+        'Peringatan: ${availability.message}',
+        isError: false,
+      );
+    }
+
+    if (isTakeAway) {
+      order.takeAwayQuantity++;
+    } else {
+      order.dineInQuantity++;
+    }
     getTotal();
   }
 
@@ -502,49 +518,6 @@ class HomeController extends ChangeNotifier {
     if (pesananList[index].dineInQuantity > 0) {
       pesananList[index].dineInQuantity--;
     }
-    getTotal();
-  }
-
-  Future<void> incrementTakeAway(int index) async {
-    // Find the menu object for this order
-    final menuItem = menuObjectList.firstWhere(
-      (menu) => menu.namaMenu == pesananList[index].namaPesanan,
-      orElse: () => menuObjectList.first,
-    );
-
-    // Calculate the new quantity we're trying to reach
-    final newQuantity = pesananList[index].takeAwayQuantity + 1;
-    final totalNewQuantity = newQuantity + pesananList[index].dineInQuantity;
-
-    // Check availability (menu + option ingredients aggregated)
-    final inventoryService = InventoryService();
-    final optionIngredients =
-        _resolveOptionIngredients(pesananList[index].selectedOptions);
-    final availability = await inventoryService.checkOrderAvailability(
-      menuItem,
-      optionIngredients,
-      totalNewQuantity,
-    );
-
-    if (!availability.isAvailable) {
-      // Data missing error (e.g. ingredient not found) - still block
-      onShowMessage?.call(
-        'Tidak bisa menambah ${menuItem.namaMenu}: ${availability.message}',
-        isError: true,
-      );
-      return; // Don't increment
-    }
-
-    if (availability.hasWarning) {
-      // Show warning but proceed
-      onShowMessage?.call(
-        'Peringatan: ${availability.message}',
-        isError: false,
-      );
-    }
-
-    // If available (or warned), increment
-    pesananList[index].takeAwayQuantity++;
     getTotal();
   }
 
@@ -562,27 +535,23 @@ class HomeController extends ChangeNotifier {
     }
   }
 
-  Future<void> updateOrderOptions(
-      int index, List<SelectedOption> newOptions, int newQuantity) async {
+  void updateBasketNote(int index, String? note) {
+    if (index < 0 || index >= pesananList.length) return;
+    pesananList[index].customerNote = note;
+    getTotal();
+  }
+
+  void updateOrderOptions(
+      int index, List<SelectedOption> newOptions, int newQuantity) {
     if (index < 0 || index >= pesananList.length) return;
 
     final order = pesananList[index];
-    final menu = menuObjectList.firstWhere(
-      (m) => m.id == order.menuItemId,
-      orElse: () => menuObjectList.firstWhere(
-          (m) => m.namaMenu == order.namaPesanan,
-          orElse: () => MenuObject(
-              id: order.menuItemId,
-              namaMenu: order.namaPesanan,
-              harga: order.harga,
-              isMakanan: true,
-              imagePath: '')),
-    );
+    final menu = _menuForBasketItem(order);
 
     // Check availability
     final inventoryService = InventoryService();
     final optionIngredients = _resolveOptionIngredients(newOptions);
-    final availability = await inventoryService.checkOrderAvailability(
+    final availability = inventoryService.checkCachedOrderAvailability(
       menu,
       optionIngredients,
       newQuantity,
@@ -663,6 +632,7 @@ class HomeController extends ChangeNotifier {
 
   void setTakeAway(bool value) {
     isTakeAway = value;
+    _persistBasketDraft();
     notifyListeners();
   }
 
@@ -751,17 +721,15 @@ class HomeController extends ChangeNotifier {
 
     _persistBasketDraft();
 
-    notifyListeners();
+    _basketRevision.value++;
   }
 
   // Printer Management
   Future<void> checkIfPrinterIsConnected() async {
-    if ((await printer.isConnected)!) {
-      printerIsConnected = true;
-    } else {
-      printerIsConnected = false;
-    }
-    notifyListeners();
+    final connected = (await printer.isConnected) ?? false;
+    if (printerIsConnected == connected) return;
+    printerIsConnected = connected;
+    if (!_disposed) notifyListeners();
   }
 
   Future<void> connectPrinter(BluetoothDevice device) async {
@@ -818,7 +786,7 @@ class HomeController extends ChangeNotifier {
         if (selectedDevice == null) {
           selectedDevice = BluetoothDevice(savedName, savedAddress);
         }
-        notifyListeners();
+        if (!_disposed) notifyListeners();
         return true;
       }
 
@@ -845,7 +813,7 @@ class HomeController extends ChangeNotifier {
         final connected = (await printer.isConnected) ?? false;
         printerIsConnected = connected;
         selectedDevice = connected ? match : null;
-        notifyListeners();
+        if (!_disposed) notifyListeners();
         if (connected) {
           print('✅ Successfully auto-reconnected to thermal printer: ${match.name}');
         }
@@ -854,18 +822,117 @@ class HomeController extends ChangeNotifier {
     } catch (e) {
       print('⚠️ Failed to auto-reconnect to printer: $e');
       printerIsConnected = false;
-      notifyListeners();
+      if (!_disposed) notifyListeners();
     } finally {
       _isAutoReconnecting = false;
     }
     return false;
   }
 
-  Future<ui.Image> _loadUiImage(String assetPath) async {
-    final data = await rootBundle.load(assetPath);
-    final completer = Completer<ui.Image>();
-    ui.decodeImageFromList(data.buffer.asUint8List(), completer.complete);
-    return completer.future;
+  static Future<Uint8List> _prepareReceiptHeader() async {
+    const logoSize = 110.0;
+    const textLeft = logoSize + 10;
+    final logoBytes = await rootBundle.load('assets/Logo Canteen375 (PNG).png');
+    final codec = await ui.instantiateImageCodec(
+      logoBytes.buffer.asUint8List(logoBytes.offsetInBytes, logoBytes.lengthInBytes),
+      targetWidth: logoSize.toInt(),
+      allowUpscaling: false,
+    );
+    late final ui.Image logo;
+    try {
+      logo = (await codec.getNextFrame()).image;
+    } finally {
+      codec.dispose();
+    }
+    final recorder = ui.PictureRecorder();
+    final canvas = ui.Canvas(recorder);
+    canvas.drawColor(Colors.white, BlendMode.src);
+    final title = TextPainter(
+      text: const TextSpan(
+        text: 'Canteen 375',
+        style: TextStyle(
+          color: Colors.black,
+          fontFamily: 'Montserrat',
+          fontSize: 41,
+          fontWeight: FontWeight.bold,
+          letterSpacing: -1.5,
+        ),
+      ),
+      textDirection: ui.TextDirection.ltr,
+    );
+    final tagline = TextPainter(
+      text: const TextSpan(
+        text: 'Sehat · Bersih · Nikmat',
+        style: TextStyle(
+          color: Color(0xFF333333),
+          fontSize: 24,
+          fontWeight: FontWeight.w500,
+          fontFamily: 'Montserrat',
+          letterSpacing: -1.0,
+        ),
+      ),
+      textDirection: ui.TextDirection.ltr,
+    );
+    late final ui.Picture picture;
+    try {
+      canvas.drawImageRect(
+        logo,
+        ui.Rect.fromLTWH(
+            0, 0, logo.width.toDouble(), logo.height.toDouble()),
+        const ui.Rect.fromLTWH(0, 15, logoSize, logoSize),
+        ui.Paint(),
+      );
+      title.layout();
+      tagline.layout();
+      title.paint(canvas, const Offset(textLeft, 25));
+      tagline.paint(canvas, const Offset(textLeft, 85));
+      picture = recorder.endRecording();
+    } finally {
+      title.dispose();
+      tagline.dispose();
+      logo.dispose();
+    }
+
+    late final ui.Image raster;
+    try {
+      raster = await picture.toImage(_receiptHeaderWidth, _receiptHeaderHeight);
+    } finally {
+      picture.dispose();
+    }
+    try {
+      final pixels = await raster.toByteData(format: ui.ImageByteFormat.rawRgba);
+      if (pixels == null) throw StateError('Cannot read receipt header pixels');
+      return await compute(
+        _encodeReceiptRaster,
+        pixels.buffer.asUint8List(pixels.offsetInBytes, pixels.lengthInBytes),
+      );
+    } finally {
+      raster.dispose();
+    }
+  }
+
+  static Uint8List _encodeReceiptRaster(Uint8List pixels) {
+    const bytesPerRow = _receiptHeaderWidth ~/ 8;
+    // The same ESC/POS center and GS v 0 raster commands as printImage.
+    const prefix = [
+      0x1b, 0x61, 0x01, // ESC a: center alignment.
+      0x1d, 0x76, 0x30, 0x00, // GS v 0: raster image at normal scale.
+      bytesPerRow, 0, _receiptHeaderHeight, 0,
+    ];
+    final command =
+        Uint8List(prefix.length + bytesPerRow * _receiptHeaderHeight)
+          ..setAll(0, prefix);
+    for (var y = 0; y < _receiptHeaderHeight; y++) {
+      final row = prefix.length + y * bytesPerRow;
+      for (var x = 0; x < _receiptHeaderWidth; x++) {
+        final pixel = (y * _receiptHeaderWidth + x) * 4;
+        final luminance = 299 * pixels[pixel] +
+            587 * pixels[pixel + 1] +
+            114 * pixels[pixel + 2];
+        if (luminance < 161000) command[row + x ~/ 8] |= 0x80 >> (x % 8);
+      }
+    }
+    return command;
   }
 
   Future<void> _printReceiptHeader({
@@ -873,111 +940,35 @@ class HomeController extends ChangeNotifier {
     bool isSettled = false,
     bool isTest = false,
   }) async {
-    bool imagePrinted = false;
-
+    final preparation = _receiptHeaderBytes ??= _prepareReceiptHeader();
+    Uint8List? header;
     try {
-      // 1. Setup Canvas Dimensions (384px is standard for 58mm)
-      const double paperWidth = 384.0;
-      const double canvasHeight = 140.0;
-      final recorder = ui.PictureRecorder();
-      final canvas = ui.Canvas(recorder);
-
-      // Fill background white
-      final paint = ui.Paint()..color = ui.Color(0xFFFFFFFF);
-      canvas.drawRect(ui.Rect.fromLTWH(0, 0, paperWidth, canvasHeight), paint);
-
-      // 2. Draw Logo
-      final ui.Image logoImage =
-          await _loadUiImage('assets/Logo Canteen375 (PNG).png');
-      const double logoSize = 110.0;
-      canvas.drawImageRect(
-        logoImage,
-        ui.Rect.fromLTWH(
-            0, 0, logoImage.width.toDouble(), logoImage.height.toDouble()),
-        ui.Rect.fromLTWH(0, 15, logoSize, logoSize),
-        ui.Paint(),
-      );
-
-      // 3. Draw Branding Text with Custom Fonts
-      final double textLeft = logoSize + 10;
-
-      // Title: Canteen 375 (Playfair Display Bold)
-      final titlePainter = TextPainter(
-        text: TextSpan(
-          text: 'Canteen 375',
-          style: GoogleFonts.playfairDisplay(
-            color: Colors.black,
-            fontSize: 48,
-            fontWeight: FontWeight.bold,
-            letterSpacing: -1.5,
-          ),
-        ),
-        textDirection: ui.TextDirection.ltr,
-      )..layout();
-      titlePainter.paint(canvas, ui.Offset(textLeft, 25));
-
-      // Tagline: Sehat.Bersih.Nikmat (Montserrat Medium)
-      final taglinePainter = TextPainter(
-        text: TextSpan(
-          text: 'Sehat · Bersih · Nikmat',
-          style: TextStyle(
-            color: ui.Color(0xFF333333),
-            fontSize: 24,
-            fontWeight: FontWeight.w500,
-            fontFamily: 'Montserrat',
-            letterSpacing: -1.0,
-          ),
-        ),
-        textDirection: ui.TextDirection.ltr,
-      )..layout();
-      taglinePainter.paint(canvas, ui.Offset(textLeft, 85));
-
-      // 4. Convert Canvas to Printer-ready Image
-      final picture = recorder.endRecording();
-      final imgRes =
-          await picture.toImage(paperWidth.toInt(), canvasHeight.toInt());
-      final byteData = await imgRes.toByteData(format: ui.ImageByteFormat.png);
-
-      if (byteData != null) {
-        // Process with 'image' package to ensure it's grayscale/1-bit for best thermal results
-        final img.Image? decoded =
-            img.decodeImage(byteData.buffer.asUint8List());
-        if (decoded != null) {
-          final Directory tempDir = await getTemporaryDirectory();
-          final File headerFile = File('${tempDir.path}/canteen_header_v2.png');
-
-          // Grayscale conversion helps the thermal printer handle colors better
-          final img.Image gray = img.grayscale(decoded);
-          await headerFile.writeAsBytes(img.encodePng(gray));
-
-          await printer.printImage(headerFile.path);
-          printer.printNewLine();
-          imagePrinted = true;
-        }
-      }
+      header = await preparation;
     } catch (e) {
+      if (identical(_receiptHeaderBytes, preparation)) _receiptHeaderBytes = null;
       print('❌ Advanced Header Error: $e');
     }
-
-    // Fallback to text-only if image failed
-    if (!imagePrinted) {
-      printer.printCustom("================================", 0, 1);
-      printer.printCustom("Canteen 375", 3, 1);
-      printer.printCustom("Sehat.Bersih.Nikmat", 0, 1);
-      printer.printCustom("UNIPDU PLAZA AREA", 0, 1);
-      printer.printCustom("================================", 0, 1);
+    if (header != null) {
+      await printer.writeBytes(header);
+      await printer.printNewLine();
+    } else {
+      await printer.printCustom("================================", 0, 1);
+      await printer.printCustom("Canteen 375", 3, 1);
+      await printer.printCustom("Sehat.Bersih.Nikmat", 0, 1);
+      await printer.printCustom("UNIPDU PLAZA AREA", 0, 1);
+      await printer.printCustom("================================", 0, 1);
     }
 
     if (isTest) {
-      printer.printNewLine();
-      printer.printCustom("--- TES PRINTER ---", 1, 1);
+      await printer.printNewLine();
+      await printer.printCustom("--- TES PRINTER ---", 1, 1);
     }
     if (isReprint) {
-      printer.printNewLine();
-      printer.printCustom("*** CETAK ULANG ***", 1, 1);
+      await printer.printNewLine();
+      await printer.printCustom("*** CETAK ULANG ***", 1, 1);
     }
     if (isSettled) {
-      printer.printCustom("*** TAGIHAN SELESAI ***", 1, 1);
+      await printer.printCustom("*** TAGIHAN SELESAI ***", 1, 1);
     }
   }
 
@@ -989,40 +980,142 @@ class HomeController extends ChangeNotifier {
     int discountAmount = 0,
     int originalTotal = 0,
     int? overrideBiayaBungkus,
+    int? overrideJumlahItem,
     String? customerName,
     int? voucherRemaining, // Added for multi-use vouchers
   }) {
-    // Bluetooth receipt commands must remain ordered. The normal checkout
-    // flow can now show success before printing finishes, so serialize queued
-    // receipts to prevent two sales from interleaving printer output.
-    final queuedPrint = _receiptPrintQueue.then<void>(
-      (_) => _printReceiptNow(
-        customPesananList: customPesananList,
-        overrideNomorBerikutnya: overrideNomorBerikutnya,
-        overrideTotalHarga: overrideTotalHarga,
-        overrideIsTakeAway: overrideIsTakeAway,
+    final receiptItems = List<PesananObject>.unmodifiable(
+      (customPesananList ?? pesananList)
+          .map((item) => PesananObject.fromMap(item.toMap())),
+    );
+    final receiptNumber = overrideNomorBerikutnya ?? nomorBerikutnya;
+    final receiptTotal = overrideTotalHarga ?? totalHarga;
+    final receiptTakeAway = overrideIsTakeAway ?? isTakeAway;
+    final packagingFee = overrideBiayaBungkus ?? biayaBungkus;
+    final packageCount = overrideJumlahItem ??
+        (overrideBiayaBungkus == null
+            ? jumlahItem
+            : receiptItems.fold<int>(
+                0, (quantity, item) => quantity + item.takeAwayQuantity));
+
+    // The cashier can clear the live basket as soon as a sale commits.
+    final showWifi = showWifiPasswordOnReceipt;
+    final wifiPwd = wifiPassword;
+    return _queuePrint(
+      () => _printReceiptNow(
+        displayPesananList: receiptItems,
+        displayNomor: receiptNumber,
+        displayTotal: receiptTotal,
+        displayTakeAway: receiptTakeAway,
         discountAmount: discountAmount,
         originalTotal: originalTotal,
-        overrideBiayaBungkus: overrideBiayaBungkus,
+        displayBiayaBungkus: packagingFee,
+        displayJumlahItem: packageCount,
         customerName: customerName,
         voucherRemaining: voucherRemaining,
+        showWifi: showWifi,
+        wifiPwd: wifiPwd,
       ),
     );
+  }
+
+  /// Applies WiFi receipt fields from a Firestore `Metadata/Settings` snapshot.
+  void applyWifiSettingsFromMap(Map<String, dynamic>? data) {
+    final nextPassword = (data?['wifiPassword'] as String?)?.trim() ?? '';
+    final nextShow = data?['showWifiPasswordOnReceipt'] as bool? ?? false;
+    if (nextPassword == wifiPassword && nextShow == showWifiPasswordOnReceipt) {
+      return;
+    }
+    wifiPassword = nextPassword;
+    showWifiPasswordOnReceipt = nextShow;
+    if (!_disposed) notifyListeners();
+  }
+
+  /// Persists customer WiFi receipt settings to `Canteens/canteen375/Metadata/Settings`.
+  Future<void> saveWifiSettings({
+    required String password,
+    required bool showOnReceipt,
+    FirebaseFirestore? firestore,
+  }) async {
+    final trimmed = password.trim();
+    final fs = firestore ?? FirebaseFirestore.instance;
+    await fs
+        .collection(Col.name('Canteens'))
+        .doc('canteen375')
+        .collection('Metadata')
+        .doc('Settings')
+        .set({
+          'wifiPassword': trimmed,
+          'showWifiPasswordOnReceipt': showOnReceipt,
+          'wifiUpdatedAt': FieldValue.serverTimestamp(),
+        }, SetOptions(merge: true))
+        .timeout(const Duration(seconds: 10));
+
+    wifiPassword = trimmed;
+    showWifiPasswordOnReceipt = showOnReceipt;
+    if (!_disposed) notifyListeners();
+  }
+
+  /// Formats the customer WiFi password footer for 58 mm thermal receipts (32 chars/line).
+  /// Never truncates the password; wraps across [maxChars]-character lines if needed.
+  static List<String> formatWifiFooterLines(
+    String password, {
+    int maxChars = 32,
+  }) {
+    final trimmed = password.trim();
+    if (trimmed.isEmpty || maxChars <= 0) return const [];
+
+    final divider = '-' * maxChars;
+    final passwordLines = <String>[];
+    for (var i = 0; i < trimmed.length; i += maxChars) {
+      final end =
+          (i + maxChars < trimmed.length) ? i + maxChars : trimmed.length;
+      passwordLines.add(trimmed.substring(i, end));
+    }
+
+    return <String>[
+      divider,
+      'Password WiFi',
+      ...passwordLines,
+      divider,
+    ];
+  }
+
+  Future<void> _printWifiFooter({
+    required bool showWifi,
+    required String wifiPwd,
+  }) async {
+    if (!showWifi) return;
+    final lines = formatWifiFooterLines(wifiPwd);
+    if (lines.isEmpty) return;
+
+    await printer.printNewLine();
+    for (var i = 0; i < lines.length; i++) {
+      final isPasswordLine = i >= 2 && i < lines.length - 1;
+      await printer.printCustom(lines[i], isPasswordLine ? 1 : 0, 1);
+    }
+  }
+
+  Future<void> _queuePrint(Future<void> Function() printJob) {
+    final queuedPrint = _receiptPrintQueue.then((_) => printJob());
     // One failed print must not prevent later receipts from being attempted.
     _receiptPrintQueue = queuedPrint.catchError((_) {});
     return queuedPrint;
   }
 
   Future<void> _printReceiptNow({
-    List<PesananObject>? customPesananList,
-    int? overrideNomorBerikutnya,
-    int? overrideTotalHarga,
-    bool? overrideIsTakeAway,
+    required List<PesananObject> displayPesananList,
+    required int displayNomor,
+    required int displayTotal,
+    required bool displayTakeAway,
+    required int displayBiayaBungkus,
+    required int displayJumlahItem,
     int discountAmount = 0,
     int originalTotal = 0,
-    int? overrideBiayaBungkus,
     String? customerName,
     int? voucherRemaining,
+    bool showWifi = false,
+    String wifiPwd = '',
   }) async {
     // Check actual printer connection status dynamically
     await checkIfPrinterIsConnected();
@@ -1036,28 +1129,22 @@ class HomeController extends ChangeNotifier {
       return;
     }
 
-    final int displayNomor = overrideNomorBerikutnya ?? nomorBerikutnya;
-    final int displayTotal = overrideTotalHarga ?? totalHarga;
-    final bool displayTakeAway = overrideIsTakeAway ?? isTakeAway;
-    final List<PesananObject> displayPesananList =
-        customPesananList ?? pesananList;
-
     try {
       await _printReceiptHeader();
-      printer.printNewLine();
+      await printer.printNewLine();
       DateTime now = DateTime.now();
       String formattedDate = DateFormat('dd-MM-yy HH:mm').format(now);
 
       // Date and Queue Number - Small font
-      print2ColumnSmall(formattedDate, "No. $displayNomor");
+      await print2ColumnSmall(formattedDate, "No. $displayNomor");
 
       // Customer Name - Small font
       if (customerName != null && customerName.isNotEmpty) {
-        printer.printCustom("$customerName", 1, 0);
+        await printer.printCustom("$customerName", 1, 0);
       }
 
-      printer.printNewLine();
-      print2ColumnSmall('(QTY) ITEM', 'SUBTOTAL');
+      await printer.printNewLine();
+      await print2ColumnSmall('(QTY) ITEM', 'SUBTOTAL');
 
       // Sort items: Food (isMakanan: true) first, then Drinks
       final List<PesananObject> sortedPesananList =
@@ -1085,64 +1172,72 @@ class HomeController extends ChangeNotifier {
         }
         int effectivePrice = element.harga + optionsAdj;
 
-        void printItemLine(String name, int qty, int sub) {
-          print2ColumnSmall("($qty) $name", sub.toString());
+        Future<void> printItemLine(String name, int qty, int sub) async {
+          await print2ColumnSmall("($qty) $name", sub.toString());
           for (var opt in element.selectedOptions) {
             String optLine = '  + ${opt.optionName}';
             String optPrice = '+${opt.priceAdjustment}';
-            print2ColumnSmall(optLine, optPrice);
+            await print2ColumnSmall(optLine, optPrice);
           }
           if (element.customerNote != null &&
               element.customerNote!.isNotEmpty) {
-            printer.printCustom('  * ${element.customerNote}', 0, 0);
+            await printer.printCustom('  * ${element.customerNote}', 0, 0);
           }
         }
 
         if (element.dineInQuantity > 0) {
-          printItemLine(element.namaPesanan, element.dineInQuantity,
+          await printItemLine(element.namaPesanan, element.dineInQuantity,
               effectivePrice * element.dineInQuantity);
         }
         if (element.takeAwayQuantity > 0) {
-          printItemLine(
+          await printItemLine(
               "${element.namaPesanan} (bgks)",
               element.takeAwayQuantity,
               effectivePrice * element.takeAwayQuantity);
         }
       }
       if (displayTakeAway) {
-        final int displayBiayaBungkus = overrideBiayaBungkus ?? biayaBungkus;
-        final int displayJumlahItem = overrideBiayaBungkus != null
-            ? displayPesananList.fold<int>(
-                0, (sum, o) => sum + o.takeAwayQuantity)
-            : jumlahItem;
-        print2ColumnSmall(
+        await print2ColumnSmall(
             'Bungkus ($displayJumlahItem)', displayBiayaBungkus.toString());
       }
       if (discountAmount > 0) {
-        printer.printNewLine();
-        print2ColumnSmall('SUBTOTAL', 'Rp $originalTotal');
-        print2ColumnSmall('DISKON', '-Rp $discountAmount');
+        await printer.printNewLine();
+        await print2ColumnSmall('SUBTOTAL', 'Rp $originalTotal');
+        await print2ColumnSmall('DISKON', '-Rp $discountAmount');
 
         if (voucherRemaining != null) {
-          print2ColumnSmall('SISA VOUCHER', 'Rp $voucherRemaining');
+          await print2ColumnSmall('SISA VOUCHER', 'Rp $voucherRemaining');
         }
       }
-      printer.printNewLine();
-      printer.printCustom('TOTAL: Rp $displayTotal', 3, 0);
-      printer.printNewLine();
-      printer.printNewLine();
-      printer.printNewLine();
-      printer.printNewLine();
+      await printer.printNewLine();
+      await printer.printCustom('TOTAL: Rp $displayTotal', 3, 0);
+      await _printWifiFooter(showWifi: showWifi, wifiPwd: wifiPwd);
+      await printer.printNewLine();
+      await printer.printNewLine();
+      await printer.printNewLine();
+      await printer.printNewLine();
       print('✅ Receipt printed successfully');
     } catch (e) {
       print('❌ Error printing receipt: $e');
       printerIsConnected = false;
-      notifyListeners();
+      if (!_disposed) notifyListeners();
     }
   }
 
   /// Reprint a receipt from a previously stored order (Status or RecentlyServed collection)
-  Future<void> reprintFromOrder(Map<String, dynamic> orderData) async {
+  Future<void> reprintFromOrder(Map<String, dynamic> orderData) {
+    final showWifi = showWifiPasswordOnReceipt;
+    final wifiPwd = wifiPassword;
+    return _queuePrint(
+      () => _reprintFromOrder(orderData, showWifi: showWifi, wifiPwd: wifiPwd),
+    );
+  }
+
+  Future<void> _reprintFromOrder(
+    Map<String, dynamic> orderData, {
+    bool showWifi = false,
+    String wifiPwd = '',
+  }) async {
     await checkIfPrinterIsConnected();
 
     if (!printerIsConnected) {
@@ -1186,16 +1281,16 @@ class HomeController extends ChangeNotifier {
           : DateFormat('dd-MM-yy HH:mm').format(DateTime.now());
 
       // Date and Queue Number - Small font
-      print2ColumnSmall(formattedDate, "No. $customerNumber");
+      await print2ColumnSmall(formattedDate, "No. $customerNumber");
 
       // Customer Name - Medium font
       final String? customerName = orderData["namaCustomer"];
       if (customerName != null && customerName.isNotEmpty) {
-        printer.printCustom("$customerName", 1, 0);
+        await printer.printCustom("$customerName", 1, 0);
       }
 
-      printer.printNewLine();
-      print2ColumnSmall('(QTY) ITEM', 'SUBTOTAL');
+      await printer.printNewLine();
+      await print2ColumnSmall('(QTY) ITEM', 'SUBTOTAL');
 
       // Sort items: Food (isMakanan: true) first, then Drinks
       final List<dynamic> sortedOrderItems = List<dynamic>.from(orderItems);
@@ -1220,17 +1315,17 @@ class HomeController extends ChangeNotifier {
         }
         int effectivePrice = harga + optionsAdj;
 
-        void printReprintLine(String name, int qty) {
-          print2ColumnSmall(
+        Future<void> printReprintLine(String name, int qty) async {
+          await print2ColumnSmall(
               "($qty) $name", (effectivePrice * qty).toString());
           for (var opt in selectedOpts) {
             String optName = opt['optionName'] ?? '';
             int adj = ((opt['priceAdjustment'] ?? 0) as num).toInt();
             String optPrice = '+$adj';
-            print2ColumnSmall('  + $optName', optPrice);
+            await print2ColumnSmall('  + $optName', optPrice);
           }
           if (note != null && note.isNotEmpty) {
-            printer.printCustom('  * ${note}', 0, 0);
+            await printer.printCustom('  * ${note}', 0, 0);
           }
         }
 
@@ -1239,7 +1334,7 @@ class HomeController extends ChangeNotifier {
               ? (item['quantity'] as num).toInt()
               : 0;
           bool isTA = (item['orderType'] ?? '') == 'take-away';
-          printReprintLine(isTA ? "$itemName (bgks)" : itemName, qty);
+          await printReprintLine(isTA ? "$itemName (bgks)" : itemName, qty);
         } else {
           int dineIn = (item['dineInQuantity'] ?? 0) is num
               ? (item['dineInQuantity'] as num).toInt()
@@ -1249,10 +1344,10 @@ class HomeController extends ChangeNotifier {
               : 0;
 
           if (dineIn > 0) {
-            printReprintLine(itemName, dineIn);
+            await printReprintLine(itemName, dineIn);
           }
           if (takeAway > 0) {
-            printReprintLine("$itemName (bgks)", takeAway);
+            await printReprintLine("$itemName (bgks)", takeAway);
           }
         }
       }
@@ -1263,7 +1358,7 @@ class HomeController extends ChangeNotifier {
               ? (orderData['bungkus'] as num).toInt()
               : 0;
           if (bungkusFee > 0) {
-            print2ColumnSmall('Bungkus', bungkusFee.toString());
+            await print2ColumnSmall('Bungkus', bungkusFee.toString());
           }
         } else {
           int bungkusFee = (orderData['takeAwayFee'] ?? 0) is num
@@ -1274,30 +1369,43 @@ class HomeController extends ChangeNotifier {
               (sum, item) =>
                   sum + (((item['takeAwayQuantity'] ?? 0) as num).toInt()));
           if (bungkusFee > 0) {
-            print2ColumnSmall(
+            await print2ColumnSmall(
                 'Bungkus ($takeAwayCount)', bungkusFee.toString());
           }
         }
       }
 
-      printer.printNewLine();
-      printer.printCustom('TOTAL: Rp $total', 3, 0);
-      printer.printNewLine();
-      printer.printNewLine();
-      printer.printNewLine();
-      printer.printNewLine();
+      await printer.printNewLine();
+      await printer.printCustom('TOTAL: Rp $total', 3, 0);
+      await _printWifiFooter(showWifi: showWifi, wifiPwd: wifiPwd);
+      await printer.printNewLine();
+      await printer.printNewLine();
+      await printer.printNewLine();
+      await printer.printNewLine();
 
       print('✅ Receipt reprinted successfully for order #$customerNumber');
     } catch (e) {
       print('❌ Error reprinting receipt: $e');
       printerIsConnected = false;
-      notifyListeners();
+      if (!_disposed) notifyListeners();
       rethrow;
     }
   }
 
   /// Reprint a settled open bill receipt
-  Future<void> reprintSettledBill(Map<String, dynamic> data) async {
+  Future<void> reprintSettledBill(Map<String, dynamic> data) {
+    final showWifi = showWifiPasswordOnReceipt;
+    final wifiPwd = wifiPassword;
+    return _queuePrint(
+      () => _reprintSettledBill(data, showWifi: showWifi, wifiPwd: wifiPwd),
+    );
+  }
+
+  Future<void> _reprintSettledBill(
+    Map<String, dynamic> data, {
+    bool showWifi = false,
+    String wifiPwd = '',
+  }) async {
     await checkIfPrinterIsConnected();
 
     if (!printerIsConnected) {
@@ -1334,13 +1442,13 @@ class HomeController extends ChangeNotifier {
           : DateFormat('dd-MM-yy HH:mm').format(DateTime.now());
 
       // Date and Method - Small font
-      print2ColumnSmall(formattedDate, paymentMethod);
+      await print2ColumnSmall(formattedDate, paymentMethod);
 
       // Customer Name - Medium font
-      printer.printCustom("$memberName", 1, 0);
+      await printer.printCustom("$memberName", 1, 0);
 
-      printer.printNewLine();
-      print2ColumnSmall('ITEM (QTY)', 'SUBTOTAL');
+      await printer.printNewLine();
+      await print2ColumnSmall('ITEM (QTY)', 'SUBTOTAL');
 
       if (flatItems != null && flatItems.isNotEmpty) {
         // New Status doc format: flat orderItems array
@@ -1357,31 +1465,31 @@ class HomeController extends ChangeNotifier {
           }
           int effectivePrice = harga + optionsAdj;
 
-          void printItemLine(String name, int qty) {
+          Future<void> printItemLine(String name, int qty) async {
             String displayName = name;
             if (displayName.length > 20) {
               displayName = "${displayName.substring(0, 20)}..";
             }
             int subtotal = effectivePrice * qty;
-            print2ColumnSmall("$displayName($qty)", subtotal.toString());
+            await print2ColumnSmall("$displayName($qty)", subtotal.toString());
 
             for (var opt in selectedOpts) {
               String optName = opt['optionName'] ?? '';
               int adj = opt['priceAdjustment'] ?? 0;
               String optPrice = adj > 0 ? '+$adj' : '';
-              print2ColumnSmall('  + $optName', optPrice);
+              await print2ColumnSmall('  + $optName', optPrice);
             }
             final String? note = item['customerNote'];
             if (note != null && note.isNotEmpty) {
-              printer.printCustom('  * $note', 1, 0);
+              await printer.printCustom('  * $note', 1, 0);
             }
           }
 
           if (dineIn > 0) {
-            printItemLine(itemName, dineIn);
+            await printItemLine(itemName, dineIn);
           }
           if (takeAway > 0) {
-            printItemLine("$itemName (bgks)", takeAway);
+            await printItemLine("$itemName (bgks)", takeAway);
           }
         }
 
@@ -1390,7 +1498,7 @@ class HomeController extends ChangeNotifier {
             ? (data['takeAwayFee'] as num).toInt()
             : 0;
         if (takeAwayFee > 0) {
-          print2ColumnSmall('Bungkus', takeAwayFee.toString());
+          await print2ColumnSmall('Bungkus', takeAwayFee.toString());
         }
       } else if (legacyOrders != null) {
         // Legacy format: orders[].items[]
@@ -1414,50 +1522,63 @@ class HomeController extends ChangeNotifier {
             if (itemName.length > 15) {
               itemName = "${itemName.substring(0, 15)}..";
             }
-            print2ColumnSmall("$itemName($totalQty)", subtotal.toString());
+            await print2ColumnSmall("$itemName($totalQty)", subtotal.toString());
 
             for (var opt in selectedOpts) {
               String optName = opt['optionName'] ?? '';
               int adj = opt['priceAdjustment'] ?? 0;
               String optPrice = adj > 0 ? '+$adj' : '';
-              print2ColumnSmall('  + $optName', optPrice);
+              await print2ColumnSmall('  + $optName', optPrice);
             }
             final String? note = item['customerNote'];
             if (note != null && note.isNotEmpty) {
-              printer.printCustom('  * $note', 1, 0);
+              await printer.printCustom('  * $note', 1, 0);
             }
           }
 
           int takeAwayFee = order['orderTakeAwayFee'] ?? 0;
           if (takeAwayFee > 0) {
-            print2ColumnSmall('Bungkus', takeAwayFee.toString());
+            await print2ColumnSmall('Bungkus', takeAwayFee.toString());
           }
         }
       }
 
-      printer.printNewLine();
+      await printer.printNewLine();
 
       if (discountAmount > 0) {
-        print2ColumnSmall('Subtotal', 'Rp $originalTotal');
-        print2ColumnSmall('Diskon', '-Rp $discountAmount');
+        await print2ColumnSmall('Subtotal', 'Rp $originalTotal');
+        await print2ColumnSmall('Diskon', '-Rp $discountAmount');
       }
 
-      printer.printCustom('TOTAL: Rp $finalTotal', 3, 0);
-      printer.printNewLine();
-      printer.printNewLine();
-      printer.printNewLine();
-      printer.printNewLine();
+      await printer.printCustom('TOTAL: Rp $finalTotal', 3, 0);
+      await _printWifiFooter(showWifi: showWifi, wifiPwd: wifiPwd);
+      await printer.printNewLine();
+      await printer.printNewLine();
+      await printer.printNewLine();
+      await printer.printNewLine();
 
       print('✅ Settled bill receipt reprinted for $memberName');
     } catch (e) {
       print('❌ Error reprinting settled bill: $e');
       printerIsConnected = false;
-      notifyListeners();
+      if (!_disposed) notifyListeners();
       rethrow;
     }
   }
 
-  Future<void> testPrinter(String invoice) async {
+  Future<void> testPrinter(String invoice) {
+    final showWifi = showWifiPasswordOnReceipt;
+    final wifiPwd = wifiPassword;
+    return _queuePrint(
+      () => _testPrinter(invoice, showWifi: showWifi, wifiPwd: wifiPwd),
+    );
+  }
+
+  Future<void> _testPrinter(
+    String invoice, {
+    bool showWifi = false,
+    String wifiPwd = '',
+  }) async {
     await checkIfPrinterIsConnected();
     if (!printerIsConnected) {
       await autoReconnectPrinter();
@@ -1466,15 +1587,16 @@ class HomeController extends ChangeNotifier {
       try {
         await Future.delayed(const Duration(milliseconds: 500));
         await _printReceiptHeader(isTest: true);
-        printer.printNewLine();
-        printer.printQRcode('Canteen 375 - Test', 200, 200, 1);
-        printer.printNewLine();
-        printer.printNewLine();
-        printer.paperCut();
+        await printer.printNewLine();
+        await printer.printQRcode('Canteen 375 - Test', 200, 200, 1);
+        await _printWifiFooter(showWifi: showWifi, wifiPwd: wifiPwd);
+        await printer.printNewLine();
+        await printer.printNewLine();
+        await printer.paperCut();
       } catch (e) {
         print('❌ Error testing printer: $e');
         printerIsConnected = false;
-        notifyListeners();
+        if (!_disposed) notifyListeners();
       }
     }
   }
@@ -1538,6 +1660,8 @@ class HomeController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    unawaited(flushBasketDraft());
+    _basketRevision.dispose();
     for (var sub in _subscriptions) {
       sub.cancel();
     }
@@ -1584,10 +1708,10 @@ class HomeController extends ChangeNotifier {
     printer.printCustom(fullLine, size, 0);
   }
 
-  void print2ColumnSmall(String left, String right) {
+  Future<void> print2ColumnSmall(String left, String right) async {
     // 58mm thermal printers (e.g. WOYA WP583 / RPP02) have 32 characters per line.
     String fullLine = format2Column(left: left, right: right, maxChars: 32);
-    printer.printCustom(fullLine, 0, 0);
+    await printer.printCustom(fullLine, 0, 0);
   }
 
   void printDynamicSize({

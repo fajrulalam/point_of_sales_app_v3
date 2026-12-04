@@ -14,7 +14,7 @@ import 'package:point_of_sales_app_v3/Models/MemberProgramModels.dart';
 import 'package:point_of_sales_app_v3/Services/MemberProgramService.dart';
 
 class EditOrderService {
-  static Future<void> processEditOrder({
+  static Future<InventoryOperationResult?> processEditOrder({
     required BuildContext context,
     required String statusDocId,
     required Map<String, dynamic> originalStatusData,
@@ -23,32 +23,18 @@ class EditOrderService {
     required int newBiayaBungkus,
     required Map<String, MenuObject> menuMap,
     required Map<String, Map<String, OptionItem>> optionGroupLookup,
-    required String Function() getYear,
-    required String Function() getMonth,
-    required String Function() getDate,
-    required Function(
-            {String? customerName, List<PesananObject>? activePesananList})
-        printReceipt,
-  }) async {
-    return _processEditOrderTransactional(
-      context: context,
-      statusDocId: statusDocId,
-      originalStatusData: originalStatusData,
-      newPesananList: newPesananList,
-      newTotalHarga: newTotalHarga,
-      newBiayaBungkus: newBiayaBungkus,
-      menuMap: menuMap,
-      optionGroupLookup: optionGroupLookup,
-      getYear: getYear,
-      getMonth: getMonth,
-      getDate: getDate,
-      printReceipt: printReceipt,
-    );
-  }
+  }) => _processEditOrderTransactional(
+        context: context,
+        statusDocId: statusDocId,
+        originalStatusData: originalStatusData,
+        newPesananList: newPesananList,
+        newTotalHarga: newTotalHarga,
+        newBiayaBungkus: newBiayaBungkus,
+        menuMap: menuMap,
+        optionGroupLookup: optionGroupLookup,
+      );
 
-  // The old batch implementation below is intentionally left unreachable
-  // until historical callers are migrated; the transactional path above is
-  // authoritative for all current edits.
+  // Historical batch implementation.
   /*
     final activePesananList = newPesananList.where((p) => p.totalQuantity > 0).toList();
     if (activePesananList.isEmpty) {
@@ -419,7 +405,7 @@ class EditOrderService {
     return result;
   }
 
-  static Future<void> _processEditOrderTransactional({
+  static Future<InventoryOperationResult?> _processEditOrderTransactional({
     required BuildContext context,
     required String statusDocId,
     required Map<String, dynamic> originalStatusData,
@@ -428,12 +414,6 @@ class EditOrderService {
     required int newBiayaBungkus,
     required Map<String, MenuObject> menuMap,
     required Map<String, Map<String, OptionItem>> optionGroupLookup,
-    required String Function() getYear,
-    required String Function() getMonth,
-    required String Function() getDate,
-    required Function(
-            {String? customerName, List<PesananObject>? activePesananList})
-        printReceipt,
   }) async {
     final activeOrders =
         newPesananList.where((item) => item.totalQuantity > 0).toList();
@@ -448,7 +428,7 @@ class EditOrderService {
             ),
           );
       }
-      return;
+      return null;
     }
 
     final firestore = FirebaseFirestore.instance;
@@ -495,27 +475,27 @@ class EditOrderService {
         originalStatusData['memberProgramOperationId']?.toString() ??
             originalStatusData['pointsOperationId']?.toString() ??
             '';
-    MemberProgramPreparation? memberPreparation;
-    if (memberIdForProgram != null &&
-        memberIdForProgram.trim().isNotEmpty &&
-        !isUnsettledOpenBill) {
-      memberPreparation = await MemberProgramService.prepareOrder(
-        operationId: operationId,
-        sourceType: 'edit',
-        sourceId: statusDocId,
-        memberId: memberIdForProgram,
-        grossTotal: InventoryService.toInt(
-          originalStatusData['grossTotal'] ??
-              originalStatusData['originalTotal'] ??
-              originalFinalTotal,
-        ),
-        finalBill: newTotalHarga,
-        b2bNominal: preparationB2BNominal,
-        eventAt: originalEventAt,
-      );
-    }
     try {
-      await InventoryService().refreshInventoryCache();
+      MemberProgramPreparation? memberPreparation;
+      if (memberIdForProgram != null &&
+          memberIdForProgram.trim().isNotEmpty &&
+          !isUnsettledOpenBill) {
+        memberPreparation = await MemberProgramService.prepareOrder(
+          operationId: operationId,
+          sourceType: 'edit',
+          sourceId: statusDocId,
+          memberId: memberIdForProgram,
+          grossTotal: InventoryService.toInt(
+            originalStatusData['grossTotal'] ??
+                originalStatusData['originalTotal'] ??
+                originalFinalTotal,
+          ),
+          finalBill: newTotalHarga,
+          b2bNominal: preparationB2BNominal,
+          eventAt: originalEventAt,
+        );
+      }
+      Future<void>? legacyInventoryRefresh;
       final result = await firestore
           .runTransaction<InventoryOperationResult>((transaction) async {
         final operationSnapshot = await transaction.get(operationRef);
@@ -573,6 +553,16 @@ class EditOrderService {
             .map((item) =>
                 _parseStoredOrderItem(Map<String, dynamic>.from(item)))
             .toList();
+        if (InventoryService.orderHasLegacyInventoryReferences(
+          [...oldItems, ...activeOrders],
+          menuLookup: menuMap,
+          optionLookup: optionGroupLookup,
+        )) {
+          // The order revision and the old items are authoritative here.
+          // Share the legacy lookup across Firestore transaction retries.
+          await (legacyInventoryRefresh ??=
+              InventoryService().refreshInventoryCache());
+        }
         final preparation = await _prepareNetStock(
           transaction,
           oldOrders: oldItems,
@@ -744,26 +734,16 @@ class EditOrderService {
         return InventoryOperationResult.applied(flags: preparation.auditFlags);
       });
 
-      if (result.wasAlreadyApplied) {
-        if (context.mounted) {
-          loaderPopped = true;
-          Navigator.pop(context);
-        }
-        return;
-      }
       if (context.mounted) {
         loaderPopped = true;
         Navigator.pop(context);
-        await printReceipt(
-          customerName: originalStatusData['namaCustomer']?.toString(),
-          activePesananList: activeOrders,
-        );
         ScaffoldMessenger.of(context)
           ..clearSnackBars()
           ..showSnackBar(
             const SnackBar(content: Text('Pesanan berhasil diubah.')),
           );
       }
+      return result;
     } catch (e) {
       if (context.mounted && !loaderPopped) Navigator.pop(context);
       if (context.mounted) {
@@ -776,6 +756,7 @@ class EditOrderService {
                 backgroundColor: Colors.red),
           );
       }
+      return null;
     }
   }
 

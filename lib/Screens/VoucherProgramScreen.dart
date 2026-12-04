@@ -1,3 +1,4 @@
+import 'package:point_of_sales_app_v3/Classes/AppColors.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -65,7 +66,7 @@ class _VoucherProgramScreenState extends State<VoucherProgramScreen> {
       case 'closed':
         return Colors.grey.shade600;
       default:
-        return const Color(0xFF069494);
+        return AppColors.darkBlue;
     }
   }
 
@@ -92,7 +93,7 @@ class _VoucherProgramScreenState extends State<VoucherProgramScreen> {
           style: GoogleFonts.poppins(
             fontWeight: FontWeight.w700,
             fontSize: 18,
-            color: const Color(0xFF069494),
+            color: AppColors.darkBlue,
           ),
         ),
         actions: [
@@ -117,7 +118,7 @@ class _VoucherProgramScreenState extends State<VoucherProgramScreen> {
         ],
       ),
       floatingActionButton: FloatingActionButton.extended(
-        backgroundColor: const Color(0xFF069494),
+        backgroundColor: AppColors.darkBlue,
         onPressed: _showCreateDialog,
         icon: const Icon(Icons.add, color: Colors.white),
         label: Text(
@@ -216,7 +217,7 @@ class _VoucherProgramScreenState extends State<VoucherProgramScreen> {
                           style: GoogleFonts.poppins(
                             fontSize: 11,
                             fontWeight: FontWeight.w600,
-                            color: Colors.teal.shade700,
+                            color: AppColors.darkBlue,
                           ),
                         ),
                       ],
@@ -292,7 +293,7 @@ class _VoucherProgramScreenState extends State<VoucherProgramScreen> {
                     label: Text('Catat Pembayaran',
                         style: GoogleFonts.poppins(fontSize: 12)),
                     style: TextButton.styleFrom(
-                      foregroundColor: const Color(0xFF069494),
+                      foregroundColor: AppColors.darkBlue,
                       padding: const EdgeInsets.symmetric(
                           horizontal: 10, vertical: 6),
                     ),
@@ -416,7 +417,7 @@ class _VoucherProgramScreenState extends State<VoucherProgramScreen> {
             ),
             ElevatedButton(
               style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFF069494),
+                  backgroundColor: AppColors.darkBlue,
                   foregroundColor: Colors.white),
               onPressed: () async {
                 if (processing) return;
@@ -522,7 +523,7 @@ class _VoucherProgramScreenState extends State<VoucherProgramScreen> {
             ),
             ElevatedButton(
               style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFF069494),
+                  backgroundColor: AppColors.darkBlue,
                   foregroundColor: Colors.white),
               onPressed: () async {
                 if (processing || isClosed) return;
@@ -661,7 +662,7 @@ class _VoucherProgramScreenState extends State<VoucherProgramScreen> {
             ),
             ElevatedButton(
               style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFF069494),
+                  backgroundColor: AppColors.darkBlue,
                   foregroundColor: Colors.white),
               onPressed: () async {
                 if (processing) return;

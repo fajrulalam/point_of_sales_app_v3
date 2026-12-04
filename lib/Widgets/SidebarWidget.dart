@@ -1,9 +1,9 @@
+import 'package:point_of_sales_app_v3/Classes/AppColors.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:point_of_sales_app_v3/Services/TestingModeService.dart';
 
 // ── Bitepoint palette ──────────────────────────────────────────────
-const Color kDarkTeal = Color(0xFF069494);
 const Color kWarmYellow = Color(0xFFF5C518);
 const Color kSidebarBg = Color(0xFFFAFAFA);
 const Color kOffWhite = Color(0xFFF5F5F0);
@@ -243,7 +243,7 @@ class _SidebarWidgetState extends State<SidebarWidget> {
       width: 40,
       height: 40,
       decoration: BoxDecoration(
-        color: kDarkTeal,
+        color: AppColors.darkBlue,
         borderRadius: BorderRadius.circular(12),
       ),
       child: const Icon(
@@ -260,12 +260,12 @@ class _SidebarWidgetState extends State<SidebarWidget> {
         width: 32,
         height: 32,
         decoration: BoxDecoration(
-          color: kDarkTeal.withOpacity(0.08),
+          color: AppColors.darkBlue.withOpacity(0.08),
           shape: BoxShape.circle,
         ),
         child: const Icon(
           Icons.chevron_left_rounded,
-          color: kDarkTeal,
+          color: AppColors.darkBlue,
           size: 20,
         ),
       ),
@@ -286,7 +286,7 @@ class _SidebarWidgetState extends State<SidebarWidget> {
                 fontFamily: 'Montserrat',
                 fontSize: 15,
                 fontWeight: FontWeight.w700,
-                color: kDarkTeal,
+                color: AppColors.darkBlue,
               ),
               overflow: TextOverflow.ellipsis,
             ),
@@ -338,7 +338,7 @@ class _SidebarWidgetState extends State<SidebarWidget> {
                     Icon(
                       icon,
                       size: 22,
-                      color: iconColor ?? (isActive ? kDarkTeal : kDarkTeal.withOpacity(0.55)),
+                      color: iconColor ?? AppColors.darkBlue,
                     ),
                     if (badge > 0)
                       Positioned(
@@ -371,7 +371,7 @@ class _SidebarWidgetState extends State<SidebarWidget> {
                         fontFamily: 'Montserrat',
                         fontSize: 13,
                         fontWeight: isActive ? FontWeight.w600 : FontWeight.w500,
-                        color: isActive ? kDarkTeal : kDarkTeal.withOpacity(0.65),
+                        color: AppColors.darkBlue,
                       ),
                       overflow: TextOverflow.ellipsis,
                     ),
@@ -388,7 +388,7 @@ class _SidebarWidgetState extends State<SidebarWidget> {
   Widget _divider() => Container(
         margin: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
         height: 1,
-        color: kDarkTeal.withOpacity(0.06),
+        color: AppColors.darkBlue.withOpacity(0.06),
       );
 
   Widget _printerDot() => Container(
@@ -426,7 +426,7 @@ class _SidebarWidgetState extends State<SidebarWidget> {
                     Icon(
                       Icons.science_rounded,
                       size: 20,
-                      color: isTesting ? Colors.orange.shade700 : kDarkTeal.withOpacity(0.55),
+                      color: isTesting ? Colors.orange.shade700 : AppColors.darkBlue,
                     ),
                     const SizedBox(width: 12),
                     Expanded(
@@ -436,7 +436,7 @@ class _SidebarWidgetState extends State<SidebarWidget> {
                           fontFamily: 'Montserrat',
                           fontSize: 12,
                           fontWeight: FontWeight.w600,
-                          color: isTesting ? Colors.orange.shade700 : kDarkTeal.withOpacity(0.65),
+                          color: isTesting ? Colors.orange.shade700 : AppColors.darkBlue,
                         ),
                       ),
                     ),
@@ -468,8 +468,8 @@ class _SidebarWidgetState extends State<SidebarWidget> {
         children: [
           CircleAvatar(
             radius: 16,
-            backgroundColor: kDarkTeal.withOpacity(0.1),
-            child: const Icon(Icons.person_outline, size: 18, color: kDarkTeal),
+            backgroundColor: AppColors.darkBlue.withOpacity(0.1),
+            child: const Icon(Icons.person_outline, size: 18, color: AppColors.darkBlue),
           ),
           const SizedBox(width: 12),
           Expanded(
@@ -478,11 +478,11 @@ class _SidebarWidgetState extends State<SidebarWidget> {
               children: [
                 Text(
                   'Kasir',
-                  style: const TextStyle(fontFamily: 'Montserrat', fontSize: 12, fontWeight: FontWeight.w600, color: kDarkTeal),
+                  style: const TextStyle(fontFamily: 'Montserrat', fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.darkBlue),
                 ),
                 Text(
                   'Mode Admin',
-                  style: TextStyle(fontFamily: 'Montserrat', fontSize: 10, color: kDarkTeal.withOpacity(0.5)),
+                  style: TextStyle(fontFamily: 'Montserrat', fontSize: 10, color: AppColors.darkBlue),
                 ),
               ],
             ),

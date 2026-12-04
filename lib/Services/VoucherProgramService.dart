@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:intl/intl.dart';
 import 'package:point_of_sales_app_v3/Services/InventoryService.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:point_of_sales_app_v3/Services/TestingModeService.dart';
 
 /// A domain error that is safe to show to a cashier after it has been mapped
@@ -1102,27 +1103,64 @@ class VoucherProgramService {
       BuildContext context) async {
     try {
       final activePrograms = await getActivePrograms();
-      final now = DateTime.now();
-      final today = DateFormat('yyyy-MM-dd').format(now);
-      final yesterday = now.subtract(const Duration(days: 1));
-      for (final program in activePrograms) {
-        final redeemed = parseAmount(program['totalRedeemed']);
-        final settled = parseAmount(program['totalSettled']);
-        final outstanding = redeemed - settled;
-        if (outstanding <= 0 || program['lastPromptedDate'] == today) continue;
-        final createdAt = program['createdAt'];
-        if (createdAt is Timestamp &&
-            DateFormat('yyyy-MM-dd').format(createdAt.toDate()) == today) {
-          continue;
-        }
-        if (!context.mounted) return;
-        await _showSettlementPrompt(
-            context, program, outstanding, today, yesterday);
-      }
+      if (!context.mounted) return;
+      await promptForOutstandingPrograms(context, activePrograms);
     } catch (_) {
       // A prompt is convenience UI.  It must never prevent the POS from
       // opening when the program collection is temporarily unavailable.
     }
+  }
+
+  /// Asks about each program that still has an outstanding balance from an
+  /// earlier day, at most once per program per day.
+  ///
+  /// Split out of [checkAndPromptPendingVouchers] so the once-a-day rule can be
+  /// tested without Firestore.
+  @visibleForTesting
+  static Future<void> promptForOutstandingPrograms(
+    BuildContext context,
+    List<Map<String, dynamic>> activePrograms, {
+    DateTime? now,
+  }) async {
+    final current = now ?? DateTime.now();
+    final today = DateFormat('yyyy-MM-dd').format(current);
+    final yesterday = current.subtract(const Duration(days: 1));
+    for (final program in activePrograms) {
+      final redeemed = parseAmount(program['totalRedeemed']);
+      final settled = parseAmount(program['totalSettled']);
+      final outstanding = redeemed - settled;
+      if (outstanding <= 0 || program['lastPromptedDate'] == today) continue;
+      final createdAt = program['createdAt'];
+      if (createdAt is Timestamp &&
+          DateFormat('yyyy-MM-dd').format(createdAt.toDate()) == today) {
+        continue;
+      }
+      if (await wasPromptedToday(program['id'].toString(), today)) continue;
+      if (!context.mounted) return;
+      await _showSettlementPrompt(
+          context, program, outstanding, today, yesterday);
+    }
+  }
+
+  static String _promptedPrefKey(String programId) =>
+      'voucher_settlement_prompted_$programId';
+
+  /// Whether the cashier already answered the settlement prompt for
+  /// [programId] on [today] (`yyyy-MM-dd`) on this device.
+  ///
+  /// This is kept on disk rather than in memory on purpose: when the cashier
+  /// leaves the POS to check another app, the OS may reclaim it, and coming
+  /// back is a cold start that rebuilds Home and would ask all over again.
+  @visibleForTesting
+  static Future<bool> wasPromptedToday(String programId, String today) async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getString(_promptedPrefKey(programId)) == today;
+  }
+
+  @visibleForTesting
+  static Future<void> markPromptedToday(String programId, String today) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_promptedPrefKey(programId), today);
   }
 
   static Future<void> _showSettlementPrompt(
@@ -1157,7 +1195,16 @@ class VoucherProgramService {
         ],
       ),
     );
-    if (isSettled != true || !context.mounted) return;
+    // Closed without answering (e.g. the Android back button): nothing was
+    // decided, so it is fine to ask again later.
+    if (isSettled == null) return;
+    final programId = program['id'].toString();
+    if (!isSettled) {
+      // "Belum": remember it, so a relaunch later today does not ask again.
+      await markPromptedToday(programId, today);
+      return;
+    }
+    if (!context.mounted) return;
     var selectedMethod = 'Cash';
     final bool? confirmed = await showDialog<bool>(
       context: context,
@@ -1188,10 +1235,14 @@ class VoucherProgramService {
         ),
       ),
     );
-    if (confirmed != true) return;
+    if (confirmed != true) {
+      // Cancelled at the payment-method step: still answered for today.
+      await markPromptedToday(programId, today);
+      return;
+    }
     final opId = 'prompt_${program['id']}_$today';
     await settleProgram(
-      programId: program['id'].toString(),
+      programId: programId,
       settledAmount: outstanding,
       paymentMethod: selectedMethod,
       settlementDate: yesterday,

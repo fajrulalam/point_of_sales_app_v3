@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/foundation.dart';
 import 'package:point_of_sales_app_v3/Services/TestingModeService.dart';
 import 'package:point_of_sales_app_v3/Classes/Menu.dart';
 import 'package:point_of_sales_app_v3/Classes/Inventory.dart';
@@ -190,45 +193,67 @@ class StockRequirementCalculator {
   }
 }
 
-class InventoryService {
+class InventoryService extends ChangeNotifier {
   static final InventoryService _instance = InventoryService._internal();
   factory InventoryService() => _instance;
   InventoryService._internal() {
-    // Listen for testing mode changes to clear cache and refresh data
     Col.testingMode.addListener(_handleModeChange);
   }
 
   void _handleModeChange() {
+    _inventoryVersion++;
     _inventoryCache.clear();
-    refreshInventoryCache();
+    _inventoryIsCurrent = false;
+    notifyListeners();
   }
 
   final FirebaseFirestore _firestore = FirebaseFirestore.instance;
   final String canteenId = 'canteen375';
 
   // Cache for inventory items
-  Map<String, InventoryItem> _inventoryCache = {};
+  final Map<String, InventoryItem> _inventoryCache = {};
+  int _inventoryVersion = 0;
+  bool _inventoryIsCurrent = false;
 
   /// Expose the current inventory cache for selection dropdowns
   Map<String, InventoryItem> get allInventoryItems => _inventoryCache;
 
   /// Fetch all inventory items and cache them
   Future<void> refreshInventoryCache() async {
+    final version = ++_inventoryVersion;
     try {
-      final snapshot = await _firestore
-          .collection(Col.name('Canteens'))
-          .doc(canteenId)
-          .collection('Inventory')
-          .get();
-
-      _inventoryCache.clear();
-      for (var doc in snapshot.docs) {
-        final item = InventoryItem.fromFirestore(doc);
-        _inventoryCache[item.id] = item;
+      final snapshot = await _inventoryCollection.get();
+      if (version == _inventoryVersion) {
+        _cacheInventorySnapshot(snapshot);
       }
     } catch (e) {
       print('Error refreshing inventory cache: $e');
     }
+  }
+
+  /// One feed for the cashier's stock badges and basket warnings.
+  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>
+      watchOrderingInventory() {
+    final testingMode = Col.testingMode.value;
+    return _inventoryCollection
+        .snapshots(includeMetadataChanges: true)
+        .listen(
+      (snapshot) {
+        if (Col.testingMode.value != testingMode) return;
+        _inventoryVersion++;
+        _cacheInventorySnapshot(snapshot);
+      },
+      onError: (Object error) => debugPrint('Error watching inventory: $error'),
+    );
+  }
+
+  void _cacheInventorySnapshot(QuerySnapshot<Map<String, dynamic>> snapshot) {
+    final items = snapshot.docs.map(InventoryItem.fromFirestore);
+    _inventoryCache
+      ..clear()
+      ..addEntries(items.map((item) => MapEntry(item.id, item)));
+    _inventoryIsCurrent = !snapshot.metadata.isFromCache;
+    notifyListeners();
   }
 
   /// Get inventory item by ID
@@ -257,6 +282,16 @@ class InventoryService {
   static int toInt(dynamic value, [int fallback = 0]) {
     if (value is num) return value.toInt();
     return int.tryParse('$value') ?? fallback;
+  }
+
+  /// Stock never goes below zero. A legacy negative balance counts as zero, so
+  /// a restock is not eaten by an old bookkeeping error. Quantity that could
+  /// not be covered is still reported by the `stock_shortage` audit flag and
+  /// kept in the daily log.
+  static int nextStockLevel(int current, int change) {
+    final base = current < 0 ? 0 : current;
+    final next = base + change;
+    return next < 0 ? 0 : next;
   }
 
   /// Exact-name matches are only safe when the name is unique.
@@ -345,80 +380,21 @@ class InventoryService {
   }
 
   /// Max servings possible from current cache for a list of ingredients.
-  /// Returns null if no ingredients, or the minimum stock/quantityNeeded ratio.
+  /// Returns null when the recipe has no usable or complete cached stock.
   int? getMaxServings(List<MenuIngredient> ingredients) {
-    if (ingredients.isEmpty) return null;
     int? min;
     for (final ing in ingredients) {
+      if (ing.quantityNeeded <= 0) continue;
       final resolvedId = resolveInventoryItemId(
         ing.inventoryItemId,
         ing.inventoryItemName,
       );
       final item = resolvedId == null ? null : _inventoryCache[resolvedId];
-      if (item == null || ing.quantityNeeded <= 0) continue;
+      if (item == null) return null;
       final servings = item.stock ~/ ing.quantityNeeded;
       if (min == null || servings < min) min = servings;
     }
     return min;
-  }
-
-  /// Check if a menu item is available (warns if stock is low)
-  Future<MenuAvailability> checkMenuAvailability(
-      MenuObject menu, int quantity) async {
-    // If no ingredients, item is always available
-    if (menu.ingredients.isEmpty) {
-      return MenuAvailability(
-        isAvailable: true,
-        message: 'Tersedia',
-      );
-    }
-
-    // Refresh cache to get latest stock
-    await refreshInventoryCache();
-
-    bool hasInsufficient = false;
-    String warningMessage = '';
-
-    // Check each ingredient
-    for (var ingredient in menu.ingredients) {
-      final resolvedId = resolveInventoryItemId(
-        ingredient.inventoryItemId,
-        ingredient.inventoryItemName,
-      );
-      final inventoryItem =
-          resolvedId == null ? null : _inventoryCache[resolvedId];
-
-      if (inventoryItem == null) {
-        return MenuAvailability(
-          isAvailable: true,
-          hasWarning: true,
-          message:
-              'Bahan "${ingredient.inventoryItemName}" tidak ditemukan di stok',
-          missingIngredient: ingredient.inventoryItemName,
-        );
-      }
-
-      final requiredStock = ingredient.quantityNeeded * quantity;
-      if (inventoryItem.stock < requiredStock) {
-        hasInsufficient = true;
-        warningMessage +=
-            '${ingredient.inventoryItemName} (stok: ${inventoryItem.stock}), ';
-      }
-    }
-
-    if (hasInsufficient) {
-      return MenuAvailability(
-        isAvailable: true, // Allow proceeding even if stock is low
-        hasWarning: true,
-        message:
-            'Stok kurang: ${warningMessage.substring(0, warningMessage.length - 2)}',
-      );
-    }
-
-    return MenuAvailability(
-      isAvailable: true,
-      message: 'Tersedia',
-    );
   }
 
   /// Aggregate ingredients from menu + selected options into a single map.
@@ -586,69 +562,83 @@ class InventoryService {
     );
   }
 
-  /// Check availability considering both menu ingredients and option ingredients.
+  /// Refresh inventory for callers that explicitly check stock before checkout.
   Future<MenuAvailability> checkOrderAvailability(
     MenuObject menu,
     List<MenuIngredient> optionIngredients,
     int quantity,
   ) async {
-    if (menu.ingredients.isEmpty && optionIngredients.isEmpty) {
-      return MenuAvailability(isAvailable: true, message: 'Tersedia');
+    if (menu.ingredients.isNotEmpty || optionIngredients.isNotEmpty) {
+      await refreshInventoryCache();
     }
+    return checkCachedOrderAvailability(menu, optionIngredients, quantity);
+  }
 
-    await refreshInventoryCache();
-
+  /// Basket stock warnings use the latest snapshot without waiting on Wi-Fi.
+  MenuAvailability checkCachedOrderAvailability(
+    MenuObject menu,
+    List<MenuIngredient> optionIngredients,
+    int quantity,
+  ) {
+    if (menu.ingredients.isEmpty && optionIngredients.isEmpty) {
+      return const MenuAvailability(isAvailable: true, message: 'Tersedia');
+    }
     final aggregated = aggregateIngredients(
       menu.ingredients,
       optionIngredients,
       quantity,
     );
 
-    bool hasInsufficient = false;
-    String warningMessage = '';
+    final shortages = <String>[];
+    var hasUnknownStock = false;
 
-    for (var entry in aggregated.entries) {
+    for (final entry in aggregated.entries) {
+      final name = entry.value['name'] as String;
       final resolvedId = resolveInventoryItemId(
         entry.key.startsWith('__unresolved__') ? null : entry.key,
-        entry.value['name']?.toString() ?? '',
+        name,
       );
       final inventoryItem =
           resolvedId == null ? null : _inventoryCache[resolvedId];
       if (inventoryItem == null) {
-        return MenuAvailability(
-          isAvailable: true,
-          hasWarning: true,
-          message: 'Bahan "${entry.value['name']}" tidak ditemukan di stok',
-          missingIngredient: entry.value['name'] as String,
-        );
+        if (_inventoryIsCurrent) {
+          return MenuAvailability(
+            isAvailable: true,
+            hasWarning: true,
+            message: 'Bahan "$name" tidak ditemukan di stok',
+            missingIngredient: name,
+          );
+        }
+        hasUnknownStock = true;
+        continue;
       }
 
       final required = entry.value['totalRequired'] as int;
       if (inventoryItem.stock < required) {
-        hasInsufficient = true;
-        warningMessage +=
-            '${entry.value['name']} (stok: ${inventoryItem.stock}), ';
+        shortages.add('$name (stok: ${inventoryItem.stock})');
       }
     }
 
-    if (hasInsufficient) {
+    if (shortages.isNotEmpty) {
       return MenuAvailability(
         isAvailable: true,
         hasWarning: true,
-        message:
-            'Stok kurang: ${warningMessage.substring(0, warningMessage.length - 2)}',
+        message: 'Stok kurang: ${shortages.join(', ')}',
       );
     }
 
-    return MenuAvailability(isAvailable: true, message: 'Tersedia');
+    return MenuAvailability(
+      isAvailable: true,
+      message: hasUnknownStock ? 'Stok belum tersedia' : 'Tersedia',
+    );
   }
 
-  /// Helper to check availability for a PesananObject (combines menu + options)
-  Future<MenuAvailability> checkPesananAvailability(
+  /// Stock warning for a basket row, including the selected options.
+  MenuAvailability checkPesananAvailability(
     PesananObject pesanan,
     List<MenuObject> allMenus,
     List<OptionGroup> allGroups,
-  ) async {
+  ) {
     final stableId = pesanan.menuItemId.trim();
     final menu = stableId.isNotEmpty
         ? allMenus.firstWhere(
@@ -672,7 +662,7 @@ class InventoryService {
     if (menu.id.isEmpty &&
         menu.ingredients.isEmpty &&
         pesanan.selectedOptions.isEmpty) {
-      return MenuAvailability(isAvailable: true, message: 'Tersedia');
+      return const MenuAvailability(isAvailable: true, message: 'Tersedia');
     }
 
     final optionIngredients = <MenuIngredient>[];
@@ -690,7 +680,7 @@ class InventoryService {
       optionIngredients.addAll(optionItem.ingredients);
     }
 
-    return checkOrderAvailability(
+    return checkCachedOrderAvailability(
         menu, optionIngredients, pesanan.totalQuantity);
   }
 
@@ -752,7 +742,8 @@ class InventoryService {
   }) async {
     final coalesced = coalesceStockDeltas(deltas);
     final flags = <InventoryAuditFlag>[...additionalAuditFlags];
-    final snapshots = <String, DocumentSnapshot<Map<String, dynamic>>>{};
+    final reads = <String, Future<DocumentSnapshot<Map<String, dynamic>>>>{};
+    final collection = _inventoryCollection;
 
     for (final delta in coalesced) {
       final id = delta.inventoryItemId.trim();
@@ -768,9 +759,13 @@ class InventoryService {
         ));
         continue;
       }
-      snapshots[id] = await transaction.get(_inventoryCollection.doc(id));
+      reads.putIfAbsent(id, () => transaction.get(collection.doc(id)));
     }
 
+    final snapshots = Map.fromIterables(
+      reads.keys,
+      await Future.wait(reads.values),
+    );
     final date = businessDate ?? _getTodayDateString();
     for (final delta in coalesced) {
       final id = delta.inventoryItemId.trim();
@@ -829,10 +824,10 @@ class InventoryService {
       final snapshot = preparation.snapshots[id];
       if (snapshot == null || !snapshot.exists) continue;
       final data = snapshot.data() ?? <String, dynamic>{};
+      // Absolute, floored at zero. The snapshot was read in this same
+      // transaction, so a concurrent change retries instead of overwriting.
       transaction.update(_inventoryCollection.doc(id), {
-        'stock': data['stock'] == null || data['stock'] is num
-            ? FieldValue.increment(delta.stockChange)
-            : toInt(data['stock']) + delta.stockChange,
+        'stock': nextStockLevel(toInt(data['stock']), delta.stockChange),
         'lastUpdated': FieldValue.serverTimestamp(),
       });
 
@@ -958,6 +953,7 @@ class InventoryService {
     int newStock, {
     int? expectedStock,
   }) async {
+    if (newStock < 0) throw Exception('Stok tidak boleh negatif.');
     await _firestore.runTransaction((transaction) async {
       final docRef = _inventoryCollection.doc(inventoryId);
       final doc = await transaction.get(docRef);
@@ -1000,6 +996,7 @@ class InventoryService {
   /// Add new inventory item
   Future<String> addInventoryItem(String name, int stock, String unit,
       {bool isPerishable = false}) async {
+    if (stock < 0) throw Exception('Stok tidak boleh negatif.');
     final epoch = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     final docId = '${name}_$epoch';
 
@@ -1100,6 +1097,9 @@ class InventoryService {
     int? newStock,
     int? expectedStock,
   }) async {
+    if (newStock != null && newStock < 0) {
+      throw Exception('Stok tidak boleh negatif.');
+    }
     await _firestore.runTransaction((transaction) async {
       final docRef = _inventoryCollection.doc(id);
       final snapshot = await transaction.get(docRef);
@@ -1248,7 +1248,7 @@ class MenuAvailability {
   final String? missingIngredient;
   final int? availableQuantity;
 
-  MenuAvailability({
+  const MenuAvailability({
     required this.isAvailable,
     this.hasWarning = false,
     required this.message,

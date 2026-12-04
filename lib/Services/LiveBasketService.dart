@@ -15,6 +15,11 @@ class LiveBasketService {
   LiveBasketService._();
   static final LiveBasketService instance = LiveBasketService._();
 
+  /// Off for now. While this is false, the basket is not written to Realtime
+  /// Database, so the customer-facing cross-check view gets no basket updates.
+  /// The code is kept; set this to true and rebuild to turn it back on.
+  static const bool enabled = false;
+
   Timer? _debounce;
 
   DatabaseReference get _ref {
@@ -29,6 +34,7 @@ class LiveBasketService {
     required int packagingFee,
     required bool isTakeAway,
   }) {
+    if (!enabled) return;
     _debounce?.cancel();
     _debounce = Timer(const Duration(milliseconds: 200), () {
       _write(items, menuList, total, packagingFee, isTakeAway);
